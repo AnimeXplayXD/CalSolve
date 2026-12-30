@@ -100,5 +100,12 @@ dependencies {
     implementation(libs.androidx.ink.storage)
     implementation(libs.androidx.input.motionprediction)
 
+    // CameraX 1.5.3 + ExifInterface for live equation/word-problem capture (Photo Picker requires no deps/perms)
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
+    implementation(libs.androidx.exifinterface)
+
     testImplementation(libs.junit)
 }

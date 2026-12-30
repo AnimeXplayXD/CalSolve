@@ -16,6 +16,8 @@ room = "2.8.5"
 webkit = "1.15.0"
 ink = "1.0.0"
 inputMotionPrediction = "1.0.1"
+camerax = "1.5.3"
+exifinterface = "1.4.2"
 litertlm = "0.21.0"
 
 [libraries]
@@ -51,6 +53,12 @@ androidx-ink-rendering = { module = "androidx.ink:ink-rendering", version.ref = 
 androidx-ink-strokes = { module = "androidx.ink:ink-strokes", version.ref = "ink" }
 androidx-ink-storage = { module = "androidx.ink:ink-storage", version.ref = "ink" }
 androidx-input-motionprediction = { module = "androidx.input:input-motionprediction", version.ref = "inputMotionPrediction" }
+
+androidx-camera-core = { module = "androidx.camera:camera-core", version.ref = "camerax" }
+androidx-camera-camera2 = { module = "androidx.camera:camera-camera2", version.ref = "camerax" }
+androidx-camera-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "camerax" }
+androidx-camera-view = { module = "androidx.camera:camera-view", version.ref = "camerax" }
+androidx-exifinterface = { module = "androidx.exifinterface:exifinterface", version.ref = "exifinterface" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

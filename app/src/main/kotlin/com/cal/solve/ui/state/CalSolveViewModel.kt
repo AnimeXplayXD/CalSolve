@@ -1,6 +1,7 @@
 package com.cal.solve.ui.state
 
 import android.app.Application
+import android.graphics.Bitmap
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -8,6 +9,7 @@ import com.cal.solve.contracts.AngleMode
 import com.cal.solve.contracts.CalculatorMode
 import com.cal.solve.contracts.InputSource
 import com.cal.solve.contracts.NotebookEntry
+import com.cal.solve.contracts.ProblemIR
 import com.cal.solve.contracts.TogglePreferences
 import com.cal.solve.data.CalSolveDatabase
 import com.cal.solve.data.PreferencesStore
@@ -15,6 +17,8 @@ import com.cal.solve.data.RoomCurrencyRateCache
 import com.cal.solve.data.RoomNotebookRepository
 import com.cal.solve.math.engine.CalSolveEngine
 import com.cal.solve.math.model.SolveResult
+import com.cal.solve.media.PrivateImageStore
+import com.cal.solve.ui.components.PendingProblemCapture
 import com.cal.solve.units.ConversionResult
 import com.cal.solve.units.CurrencyRepository
 import com.cal.solve.units.UnitCategory
@@ -81,6 +85,11 @@ data class CalSolveUiState(
     val activeInkColor: Color = Color(0xFFF5F5F7),
     val activeStrokeSize: Float = InkTool.PEN.defaultSize,
     val canvasPaper: CanvasPaper = CanvasPaper.BLANK,
+    // Milestone 3: CameraX / Photo Picker + shared editable confirmation preview
+    val scannerOpen: Boolean = false,
+    val scannerStartWithPicker: Boolean = false,
+    val pendingCapture: PendingProblemCapture? = null,
+    val confirmationError: String? = null,
 )
 
 class CalSolveViewModel(application: Application) : AndroidViewModel(application) {
@@ -352,6 +361,73 @@ class CalSolveViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(canvasPaper = paper) }
     }
 
+    // ---- Milestone 3: CameraX / Photo Picker & editable confirmation preview ----
+
+    fun openScanner(pickOnly: Boolean = false) {
+        _uiState.update { it.copy(scannerOpen = true, scannerStartWithPicker = pickOnly, confirmationError = null) }
+    }
+
+    fun closeScanner() {
+        _uiState.update { it.copy(scannerOpen = false, scannerStartWithPicker = false) }
+    }
+
+    fun onCroppedImageReady(bitmap: Bitmap, webpBytes: ByteArray) {
+        _uiState.update {
+            it.copy(
+                scannerOpen = false,
+                scannerStartWithPicker = false,
+                pendingCapture = PendingProblemCapture(
+                    source = InputSource.CAMERA_IMAGE,
+                    previewBitmap = bitmap,
+                    webpBytes = webpBytes,
+                ),
+                confirmationError = null,
+            )
+        }
+    }
+
+    fun onCanvasSolveRequested(bitmap: Bitmap?) {
+        val webp = bitmap?.let { PrivateImageStore.compressToWebpBytes(it) }
+        _uiState.update {
+            it.copy(
+                pendingCapture = PendingProblemCapture(
+                    source = InputSource.HANDWRITING_INK,
+                    previewBitmap = bitmap,
+                    webpBytes = webp,
+                ),
+                confirmationError = null,
+            )
+        }
+    }
+
+    fun dismissPendingCapture() {
+        _uiState.update { it.copy(pendingCapture = null, confirmationError = null) }
+    }
+
+    fun confirmAndSolvePending(ir: ProblemIR, webpBytes: ByteArray?) {
+        val prefs = preferences.value.copy(scientificEnabled = true)
+        runCatching {
+            engine.solveFromIr(ir, prefs)
+        }.onSuccess { result ->
+            _uiState.update {
+                it.copy(
+                    pendingCapture = null,
+                    confirmationError = null,
+                    keypadMode = if (result.requiresScientificToggle) KeypadMode.SCIENTIFIC else KeypadMode.CLASSIC,
+                    expression = result.inputText,
+                    lastResult = result,
+                    previewResult = result.finalAnswerPlain,
+                    errorMessage = null,
+                )
+            }
+            saveEntryAsync(result, privateImageBytes = webpBytes)
+        }.onFailure { err ->
+            _uiState.update {
+                it.copy(confirmationError = err.message ?: "Unable to solve expression.")
+            }
+        }
+    }
+
     fun currentShareText(): String {
         val st = _uiState.value
         val res = st.lastResult ?: return st.expression.ifBlank { "CalSolve workspace" }
@@ -384,12 +460,21 @@ class CalSolveViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(previewResult = preview) }
     }
 
-    private fun saveEntryAsync(result: SolveResult) {
+    private fun saveEntryAsync(result: SolveResult, privateImageBytes: ByteArray? = null) {
         viewModelScope.launch(Dispatchers.IO) {
+            val entryId = UUID.randomUUID().toString()
+            val relImagePath = privateImageBytes?.let { bytes ->
+                PrivateImageStore.savePrivateImageBytes(
+                    context = getApplication(),
+                    notebookId = notebookRepo.defaultNotebookId,
+                    entryId = entryId,
+                    webpBytes = bytes,
+                )
+            }
             val stepsJson = runCatching { json.encodeToString(result.steps) }.getOrDefault("[]")
             notebookRepo.saveEntry(
                 NotebookEntry(
-                    id = UUID.randomUUID().toString(),
+                    id = entryId,
                     notebookId = notebookRepo.defaultNotebookId,
                     mode = result.modeUsed,
                     inputSource = result.inputSource,
@@ -400,6 +485,7 @@ class CalSolveViewModel(application: Application) : AndroidViewModel(application
                     decimalApprox = result.decimalApprox,
                     serializedStepsJson = stepsJson,
                     requiresScientificToggle = result.requiresScientificToggle,
+                    privateImageRelativePath = relImagePath,
                     createdAtEpochMs = System.currentTimeMillis(),
                 ),
             )

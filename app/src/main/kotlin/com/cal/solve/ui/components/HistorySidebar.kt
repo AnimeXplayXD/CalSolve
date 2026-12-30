@@ -1,5 +1,7 @@
 package com.cal.solve.ui.components
 
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,6 +35,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,12 +44,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cal.solve.contracts.NotebookEntry
+import com.cal.solve.media.PrivateImageStore
 import com.cal.solve.ui.theme.LocalCalSolvePalette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -140,7 +149,20 @@ fun HistorySidebar(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(filtered, key = { it.id }) { entry ->
-                        Column(
+                        val ctx = LocalContext.current
+                        var thumb by remember(entry.privateImageRelativePath) { mutableStateOf<Bitmap?>(null) }
+                        LaunchedEffect(entry.privateImageRelativePath) {
+                            val rel = entry.privateImageRelativePath
+                            thumb = if (rel != null) {
+                                withContext(Dispatchers.IO) {
+                                    PrivateImageStore.loadThumbnail(ctx, rel, maxDimPx = 180)
+                                }
+                            } else {
+                                null
+                            }
+                        }
+
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
@@ -151,45 +173,60 @@ fun HistorySidebar(
                                     onClose()
                                 }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "${entry.mode.name.lowercase().replaceFirstChar(Char::uppercase)} · ${formatter.format(Date(entry.createdAtEpochMs))}",
-                                    color = palette.textSecondary,
-                                    fontSize = 11.sp,
+                            thumb?.let { bmp ->
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = "Saved private problem image",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .border(0.6.dp, palette.hairline, RoundedCornerShape(10.dp)),
                                 )
-                                IconButton(
-                                    onClick = { onDeleteEntry(entry.id) },
-                                    modifier = Modifier.size(24.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.DeleteOutline,
-                                        contentDescription = "Delete entry",
-                                        tint = palette.textSecondary,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
+                                Spacer(Modifier.width(10.dp))
                             }
-                            Text(
-                                text = entry.rawInputText,
-                                color = palette.textSecondary,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = "= ${entry.finalAnswerPlain}",
-                                color = palette.textPrimary,
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "${entry.mode.name.lowercase().replaceFirstChar(Char::uppercase)} · ${formatter.format(Date(entry.createdAtEpochMs))}",
+                                        color = palette.textSecondary,
+                                        fontSize = 11.sp,
+                                    )
+                                    IconButton(
+                                        onClick = { onDeleteEntry(entry.id) },
+                                        modifier = Modifier.size(24.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Delete entry",
+                                            tint = palette.textSecondary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = entry.rawInputText,
+                                    color = palette.textSecondary,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "= ${entry.finalAnswerPlain}",
+                                    color = palette.textPrimary,
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }

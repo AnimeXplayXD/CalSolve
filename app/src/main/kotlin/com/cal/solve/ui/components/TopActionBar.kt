@@ -10,12 +10,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CurrencyExchange
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Grid4x4
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -56,6 +58,8 @@ fun TopActionBar(
     onOpenConverter: () -> Unit,
     onToggleAngleMode: () -> Unit,
     onToggleExactFractions: () -> Unit,
+    onOpenCameraScan: () -> Unit,
+    onOpenPhotoPicker: () -> Unit,
     onCycleCanvasPaper: (() -> Unit)? = null,
     onClearCanvas: (() -> Unit)? = null,
     onSwitchMode: (KeypadMode) -> Unit,
@@ -158,6 +162,22 @@ fun TopActionBar(
                         text = { Text("Units & Currency Converter", color = palette.textPrimary) },
                         onClick = {
                             onOpenConverter()
+                            menuExpanded = false
+                        },
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.CameraAlt, contentDescription = null, tint = palette.textPrimary) },
+                        text = { Text("Scan Problem (Camera)", color = palette.textPrimary) },
+                        onClick = {
+                            onOpenCameraScan()
+                            menuExpanded = false
+                        },
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, tint = palette.textPrimary) },
+                        text = { Text("Pick Problem Photo", color = palette.textPrimary) },
+                        onClick = {
+                            onOpenPhotoPicker()
                             menuExpanded = false
                         },
                     )

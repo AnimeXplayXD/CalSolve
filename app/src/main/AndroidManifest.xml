@@ -3,6 +3,9 @@
 
     <!-- Optional: used solely for zero-key Frankfurter / CDN currency rate refresh (and M4 HF model download) -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Requested strictly at runtime when opening the live equation scanner; gallery uses permissionless Photo Picker -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
         android:allowBackup="false"

@@ -35,6 +35,8 @@ import com.cal.solve.ui.components.ConverterSheet
 import com.cal.solve.ui.components.HistorySidebar
 import com.cal.solve.ui.components.KeypadCalculatorContent
 import com.cal.solve.ui.components.ModeSwitcherSheet
+import com.cal.solve.ui.components.ProblemConfirmationSheet
+import com.cal.solve.ui.components.ScannerScreen
 import com.cal.solve.ui.components.TopActionBar
 import com.cal.solve.ui.state.CalSolveViewModel
 import com.cal.solve.ui.state.CanvasPaper
@@ -112,6 +114,10 @@ fun CalSolveApp(
                             onSelectSize = vm::selectStrokeSize,
                             onLeftEdgeSwipe = openHistory,
                             onRegisterExportBitmap = { canvasExportProvider = it },
+                            onSolveInk = { bmp ->
+                                brushPickerVisible = false
+                                vm.onCanvasSolveRequested(bmp)
+                            },
                         )
 
                         // Floating top chrome over the completely blank full-display canvas
@@ -126,6 +132,14 @@ fun CalSolveApp(
                             onOpenConverter = { vm.setConverterOpen(true) },
                             onToggleAngleMode = vm::toggleAngleMode,
                             onToggleExactFractions = vm::toggleExactFractions,
+                            onOpenCameraScan = {
+                                brushPickerVisible = false
+                                vm.openScanner(pickOnly = false)
+                            },
+                            onOpenPhotoPicker = {
+                                brushPickerVisible = false
+                                vm.openScanner(pickOnly = true)
+                            },
                             onCycleCanvasPaper = {
                                 val next = CanvasPaper.entries[(state.canvasPaper.ordinal + 1) % CanvasPaper.entries.size]
                                 vm.selectCanvasPaper(next)
@@ -151,6 +165,8 @@ fun CalSolveApp(
                             onOpenConverter = { vm.setConverterOpen(true) },
                             onToggleAngleMode = vm::toggleAngleMode,
                             onToggleExactFractions = vm::toggleExactFractions,
+                            onOpenCameraScan = { vm.openScanner(pickOnly = false) },
+                            onOpenPhotoPicker = { vm.openScanner(pickOnly = true) },
                             onSwitchMode = vm::selectKeypadMode,
                         )
 
@@ -170,6 +186,14 @@ fun CalSolveApp(
                         )
                     }
                 }
+            }
+
+            if (state.scannerOpen) {
+                ScannerScreen(
+                    startWithPicker = state.scannerStartWithPicker,
+                    onCroppedImageReady = vm::onCroppedImageReady,
+                    onDismiss = vm::closeScanner,
+                )
             }
         }
     }
@@ -195,6 +219,15 @@ fun CalSolveApp(
             onSwap = vm::swapConverterUnits,
             onRefreshRates = vm::refreshCurrencyRates,
             onDismiss = { vm.setConverterOpen(false) },
+        )
+    }
+
+    state.pendingCapture?.let { pending ->
+        ProblemConfirmationSheet(
+            pending = pending,
+            errorText = state.confirmationError,
+            onConfirmSolve = vm::confirmAndSolvePending,
+            onDismiss = vm::dismissPendingCapture,
         )
     }
 }

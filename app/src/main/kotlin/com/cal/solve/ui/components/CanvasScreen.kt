@@ -32,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AutoFixNormal
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BorderColor
 import androidx.compose.material.icons.rounded.Create
 import androidx.compose.material.icons.rounded.Edit
@@ -43,6 +44,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -76,6 +78,8 @@ import androidx.ink.strokes.Stroke
 import com.cal.solve.ui.state.CanvasPaper
 import com.cal.solve.ui.state.InkTool
 import com.cal.solve.ui.theme.LocalCalSolvePalette
+import com.cal.solve.ui.theme.TactileButton
+import com.cal.solve.ui.theme.TactileTone
 
 /**
  * Full-screen blank Canvas mode powered by Jetpack Ink 1.0.0 (`androidx.ink`):
@@ -96,6 +100,7 @@ fun CanvasScreen(
     onSelectSize: (Float) -> Unit,
     onLeftEdgeSwipe: () -> Unit,
     onRegisterExportBitmap: ((() -> Bitmap?) -> Unit),
+    onSolveInk: (Bitmap?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalCalSolvePalette.current
@@ -116,10 +121,10 @@ fun CanvasScreen(
         redoStack.clear()
     }
 
-    // Export callback for the top-right Share button
-    remember(strokes, paper, palette.background, surfaceSize) {
-        onRegisterExportBitmap {
-            if (surfaceSize.width <= 0 || surfaceSize.height <= 0) return@onRegisterExportBitmap null
+    val renderCurrentBitmap: () -> Bitmap? = {
+        if (surfaceSize.width <= 0 || surfaceSize.height <= 0) {
+            null
+        } else {
             val bmp = Bitmap.createBitmap(surfaceSize.width, surfaceSize.height, Bitmap.Config.ARGB_8888)
             val canvas = AndroidCanvas(bmp)
             canvas.drawColor(palette.background.toArgb())
@@ -130,6 +135,10 @@ fun CanvasScreen(
             }
             bmp
         }
+    }
+
+    SideEffect {
+        onRegisterExportBitmap(renderCurrentBitmap)
     }
 
     val currentBrush: Brush? = remember(activeTool, activeColor, strokeSize) {
@@ -264,6 +273,34 @@ fun CanvasScreen(
                     }
                 },
             )
+        }
+
+        // Minimal floating "Solve" pill appears only after drawing, keeping empty Canvas completely blank
+        AnimatedVisibility(
+            visible = strokes.isNotEmpty() && !brushPickerVisible,
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 18.dp, bottom = 22.dp),
+        ) {
+            TactileButton(
+                tone = TactileTone.OPERATOR,
+                onClick = { onSolveInk(renderCurrentBitmap()) },
+                shape = RoundedCornerShape(999.dp),
+                elevation = 10.dp,
+                modifier = Modifier.height(48.dp),
+                contentDescription = "Confirm and solve drawn problem",
+            ) { tint ->
+                Row(
+                    modifier = Modifier.padding(horizontal = 18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text("Solve", color = tint, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
     }
 }
