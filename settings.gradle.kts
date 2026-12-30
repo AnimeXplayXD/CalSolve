@@ -25,6 +25,7 @@ dependencyResolutionManagement {
 
 rootProject.name = "CalSolve"
 
+include(":app")
 include(":core:math-engine")
 include(":core:units-currency")
 include(":core:contracts")
