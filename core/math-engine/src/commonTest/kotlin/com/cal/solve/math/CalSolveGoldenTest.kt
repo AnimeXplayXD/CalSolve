@@ -223,4 +223,71 @@ class CalSolveGoldenTest {
         assertTrue(nonElem.warnings.isNotEmpty())
         assertTrue(nonElem.finalAnswerPlain.startsWith("≈ 1.4626"))
     }
+
+    @Test
+    fun trailingEqualsAndQuestionMarksSolveCleanly() {
+        val eqTrailing = engine.solve("2 + 2 + 1 =", mathNotesPrefs)
+        assertEquals("5", eqTrailing.finalAnswerPlain)
+        assertEquals("2 + 2 + 1", eqTrailing.inputText)
+
+        val eqQuestion = engine.solve("2 + 2 + 1 = ?", mathNotesPrefs)
+        assertEquals("5", eqQuestion.finalAnswerPlain)
+
+        val eqDoubleQ = engine.solve("2 + 2 = ??", mathNotesPrefs)
+        assertEquals("4", eqDoubleQ.finalAnswerPlain)
+
+        val eqBlank = engine.solve("150 + 18% = ___", mathNotesPrefs)
+        assertEquals("177", eqBlank.finalAnswerPlain)
+
+        val leadingQ = engine.solve("? = 200 × 50 + 145 × 50", mathNotesPrefs)
+        assertEquals("17250", leadingQ.finalAnswerPlain)
+
+        val derivTrailing = engine.solve("d/dx(x^2) = ?", mathNotesPrefs)
+        assertEquals(ProblemKind.DERIVATIVE, derivTrailing.problemKind)
+        assertEquals(VerificationStatus.VERIFIED, derivTrailing.verification.status)
+
+        val xMultiply = engine.solve("200 x 50 + 145 x 50 =", mathNotesPrefs)
+        assertEquals("17250", xMultiply.finalAnswerPlain)
+
+        val commasAndCurrency = engine.solve("₹10,000 + $5,000", mathNotesPrefs)
+        assertEquals("15000", commasAndCurrency.finalAnswerPlain)
+
+        val indianCommas = engine.solve("1,00,000 + 25,000 = ?", mathNotesPrefs)
+        assertEquals("125000", indianCommas.finalAnswerPlain)
+
+        val latexFrac = engine.solve("\\frac{1}{2} + \\frac{1}{4} = ?", mathNotesPrefs)
+        assertEquals("0.75", latexFrac.finalAnswerPlain)
+
+        val missingRhs = assertFailsWith<com.cal.solve.math.model.MathParseException> {
+            engine.solve("2x + 5 = ?", mathNotesPrefs)
+        }
+        assertTrue(missingRhs.message?.contains("right-hand side") == true)
+    }
+
+    @Test
+    fun financeIrAcceptsFormattedCurrencyCommasAndYearTenures() {
+        val emiFormatted = ProblemIR(
+            source = InputSource.VOICE_WORD_PROBLEM,
+            problemType = ProblemKind.FINANCE_EMI,
+            normalizedExpression = "EMI",
+            givenQuantities = listOf(
+                QuantitySpec("principal", "₹1,00,000", "INR"),
+                QuantitySpec("rate", "10%", "%"),
+                QuantitySpec("months", "12 months", "months"),
+            ),
+        )
+        assertEquals("8791.59/month", engine.solveFromIr(emiFormatted, mathNotesPrefs).finalAnswerPlain)
+
+        val emiYears = ProblemIR(
+            source = InputSource.VOICE_WORD_PROBLEM,
+            problemType = ProblemKind.FINANCE_EMI,
+            normalizedExpression = "EMI",
+            givenQuantities = listOf(
+                QuantitySpec("principal", "$100,000", "USD"),
+                QuantitySpec("rate", "10", "%"),
+                QuantitySpec("tenure", "1", "years"),
+            ),
+        )
+        assertEquals("8791.59/month", engine.solveFromIr(emiYears, mathNotesPrefs).finalAnswerPlain)
+    }
 }

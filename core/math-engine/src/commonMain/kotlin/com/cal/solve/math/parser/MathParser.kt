@@ -22,6 +22,8 @@ object MathParser {
     }
 
     fun parse(input: String): Expr {
+        val rawTrimmed = input.trim()
+        val hadPlaceholderRhs = hasPlaceholderEquals(rawTrimmed)
         val normalized = normalizeInput(input)
         if (normalized.isBlank()) {
             throw MathParseException("Expression is empty.")
@@ -36,27 +38,198 @@ object MathParser {
         if (cursor.peek() != Token.EOF) {
             throw MathParseException("Unexpected token near '${formatToken(cursor.peek())}' in '$input'.")
         }
+        if (hadPlaceholderRhs && expr !is Expr.Equation && hasUnboundVariableForPlaceholder(expr)) {
+            throw MathParseException("Equation is missing a right-hand side (e.g. '$normalized = 0').")
+        }
         return expr
     }
 
-    private fun normalizeInput(raw: String): String = raw.trim()
-        .replace('×', '*')
-        .replace('·', '*')
-        .replace('÷', '/')
-        .replace('−', '-')
-        .replace('–', '-')
-        .replace("π", "pi")
-        .replace("√", "sqrt")
-        .replace("²", "^2")
-        .replace("³", "^3")
-        .replace('∫', '∫') // preserve integral glyph for shorthand handler
-        .replace("\\left", "")
-        .replace("\\right", "")
-        .replace("\\cdot", "*")
-        .replace("\\times", "*")
-        .replace("\\div", "/")
-        .replace("\\pi", "pi")
-        .replace("\\,", " ")
+    /**
+     * Public cleanup used by `:app` before displaying or solving OCR/ink/voice expressions
+     * (strips trailing `=`, `= ?`, `= ??`, `= ___`, currency prefixes, thousands commas, and
+     * normalizes multiplication symbols and basic LaTeX commands).
+     */
+    fun sanitizeExpression(raw: String): String = normalizeInput(raw)
+
+    private fun hasUnboundVariableForPlaceholder(expr: Expr): Boolean = when (expr) {
+        is Expr.Num, is Expr.Const -> false
+        is Expr.Var -> true
+        is Expr.Neg -> hasUnboundVariableForPlaceholder(expr.operand)
+        is Expr.Add -> hasUnboundVariableForPlaceholder(expr.left) || hasUnboundVariableForPlaceholder(expr.right)
+        is Expr.Sub -> hasUnboundVariableForPlaceholder(expr.left) || hasUnboundVariableForPlaceholder(expr.right)
+        is Expr.Mul -> hasUnboundVariableForPlaceholder(expr.left) || hasUnboundVariableForPlaceholder(expr.right)
+        is Expr.Div -> hasUnboundVariableForPlaceholder(expr.left) || hasUnboundVariableForPlaceholder(expr.right)
+        is Expr.Pow -> hasUnboundVariableForPlaceholder(expr.base) || hasUnboundVariableForPlaceholder(expr.exponent)
+        is Expr.Func -> hasUnboundVariableForPlaceholder(expr.arg)
+        is Expr.Factorial -> hasUnboundVariableForPlaceholder(expr.arg)
+        is Expr.Percent -> hasUnboundVariableForPlaceholder(expr.arg)
+        is Expr.PercentOf -> hasUnboundVariableForPlaceholder(expr.percent) || hasUnboundVariableForPlaceholder(expr.base)
+        is Expr.Equation -> false
+        is Expr.DerivativeExpr -> false
+        is Expr.IntegralExpr -> false
+    }
+
+    private fun hasPlaceholderEquals(s: String): Boolean {
+        val cleaned = s.replace('＝', '=').replace("…", "...")
+        if (cleaned.count { it == '=' } != 1) return false
+        val idx = cleaned.indexOf('=')
+        val lhs = cleaned.substring(0, idx).trim()
+        val rhs = cleaned.substring(idx + 1).trim()
+        val placeholderRegex = Regex("""^[?._\s]+$""")
+        return lhs.isNotEmpty() && (rhs.isEmpty() || placeholderRegex.matches(rhs))
+    }
+
+    private fun normalizeInput(raw: String): String {
+        var s = raw.trim()
+            .replace('×', '*')
+            .replace('·', '*')
+            .replace('∗', '*')
+            .replace('÷', '/')
+            .replace('∕', '/')
+            .replace('−', '-')
+            .replace('–', '-')
+            .replace('—', '-')
+            .replace('＋', '+')
+            .replace('－', '-')
+            .replace('＝', '=')
+            .replace('（', '(')
+            .replace('）', ')')
+            .replace("π", "pi")
+            .replace("√", "sqrt")
+            .replace("²", "^2")
+            .replace("³", "^3")
+            .replace("…", "...")
+            .replace("\\left", "")
+            .replace("\\right", "")
+            .replace("\\cdot", "*")
+            .replace("\\times", "*")
+            .replace("\\div", "/")
+            .replace("\\pi", "pi")
+            .replace("\\quad", " ")
+            .replace("\\,", " ")
+            .replace("\\ ", " ")
+
+        // Convert common single-argument LaTeX commands emitted by OCR/LLM models.
+        s = replaceLatexFrac(s)
+        s = replaceLatexSqrt(s)
+
+        // Strip currency symbols placed immediately before digits (e.g. "$100 + ₹50").
+        s = s.replace(Regex("""[₹$€£¥](?=\s*\d)"""), "")
+
+        // Strip thousands grouping commas (e.g. "10,000 + 5,000") while leaving function args intact.
+        s = stripThousandsCommas(s)
+
+        // Treat standalone `x`/`X` surrounded by whitespace between numeric literals as multiplication
+        // (e.g. "200 x 50" -> "200 * 50") without affecting algebraic terms like "2x + 5 = 15".
+        var prev: String
+        do {
+            prev = s
+            s = s.replace(Regex("""(?<=\d)\s+[xX]\s+(?=\d)"""), " * ")
+        } while (s != prev)
+
+        // Strip blank or placeholder RHS/LHS around a single '=' (e.g. "2 + 2 + 1 =", "2 + 2 = ?", "? = 2 + 2").
+        s = stripPlaceholderEquals(s)
+
+        return s.trim()
+    }
+
+    private fun stripPlaceholderEquals(s: String): String {
+        if (s.count { it == '=' } != 1) return s
+        val idx = s.indexOf('=')
+        val lhs = s.substring(0, idx).trim()
+        val rhs = s.substring(idx + 1).trim()
+        val placeholderRegex = Regex("""^[?._\s]+$""")
+        return when {
+            lhs.isNotEmpty() && (rhs.isEmpty() || placeholderRegex.matches(rhs)) -> lhs
+            rhs.isNotEmpty() && placeholderRegex.matches(lhs) -> rhs
+            else -> s
+        }
+    }
+
+    private fun stripThousandsCommas(s: String): String {
+        val out = StringBuilder(s.length)
+        val parenStack = ArrayDeque<Boolean>() // true if inside diff/int/integrate(...)
+        var i = 0
+        while (i < s.length) {
+            val ch = s[i]
+            if (ch == '(') {
+                val prefix = out.toString()
+                val isMultiArgFn = prefix.endsWith("diff") || prefix.endsWith("int") || prefix.endsWith("integrate")
+                parenStack.addLast(isMultiArgFn)
+                out.append(ch)
+                i++
+                continue
+            }
+            if (ch == ')') {
+                if (parenStack.isNotEmpty()) parenStack.removeLast()
+                out.append(ch)
+                i++
+                continue
+            }
+            val inMultiArg = parenStack.any { it }
+            if (!inMultiArg && ch == ',' && i > 0 && s[i - 1].isDigit()) {
+                // Match Indian (1,00,000) or Western (1,000,000) thousands groups.
+                val rem = s.substring(i + 1)
+                if (Regex("""^\d{3}(?!\d)""").containsMatchIn(rem) ||
+                    Regex("""^\d{2},\d{3}(?!\d)""").containsMatchIn(rem)
+                ) {
+                    i++
+                    continue
+                }
+            }
+            out.append(ch)
+            i++
+        }
+        return out.toString()
+    }
+
+    private fun replaceLatexFrac(input: String): String {
+        var s = input
+        var guard = 0
+        while (s.contains("\\frac") && guard++ < 16) {
+            val idx = s.indexOf("\\frac")
+            var pos = idx + 5
+            while (pos < s.length && s[pos].isWhitespace()) pos++
+            val num = readBraceGroup(s, pos) ?: break
+            pos = num.second
+            while (pos < s.length && s[pos].isWhitespace()) pos++
+            val den = readBraceGroup(s, pos) ?: break
+            s = s.substring(0, idx) + "((${num.first})/(${den.first}))" + s.substring(den.second)
+        }
+        return s
+    }
+
+    private fun replaceLatexSqrt(input: String): String {
+        var s = input
+        var guard = 0
+        while (s.contains("\\sqrt") && guard++ < 16) {
+            val idx = s.indexOf("\\sqrt")
+            var pos = idx + 5
+            while (pos < s.length && s[pos].isWhitespace()) pos++
+            val arg = readBraceGroup(s, pos) ?: break
+            s = s.substring(0, idx) + "sqrt(${arg.first})" + s.substring(arg.second)
+        }
+        return s
+    }
+
+    private fun readBraceGroup(s: String, start: Int): Pair<String, Int>? {
+        if (start >= s.length || s[start] != '{') return null
+        var depth = 0
+        var i = start
+        while (i < s.length) {
+            when (s[i]) {
+                '{' -> depth++
+                '}' -> {
+                    depth--
+                    if (depth == 0) {
+                        return s.substring(start + 1, i) to (i + 1)
+                    }
+                }
+            }
+            i++
+        }
+        return null
+    }
 
     private fun parseCalculusShorthand(s: String): Expr? {
         // e.g. d/dx(x^3 + 2x) or d/dt (sin(t))

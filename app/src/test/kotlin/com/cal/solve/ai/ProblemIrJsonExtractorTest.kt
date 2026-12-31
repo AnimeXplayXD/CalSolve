@@ -61,4 +61,29 @@ class ProblemIrJsonExtractorTest {
         assertEquals("2x + 5 = 15", ir.normalizedExpression)
         assertTrue(ir.assumptions.isNotEmpty())
     }
+
+    @Test
+    fun sanitizesTrailingEqualsQuestionMarksAndMultiplication() {
+        val raw = """
+            {
+              "problemType": "ARITHMETIC",
+              "normalizedExpression": "2 + 2 + 1 = ?",
+              "rawTranscriptOrText": "2 + 2 + 1 ="
+            }
+        """.trimIndent()
+        val ir = ProblemIrJsonExtractor.extract(raw, InputSource.HANDWRITING_INK)
+        assertEquals("2 + 2 + 1", ir.normalizedExpression)
+        assertEquals("2 + 2 + 1 =", ir.rawTranscriptOrText)
+
+        val rawMul = """
+            {
+              "problemType": "ARITHMETIC",
+              "normalizedExpression": "200 x 50 =",
+              "rawTranscriptOrText": "two hundred times fifty"
+            }
+        """.trimIndent()
+        val irMul = ProblemIrJsonExtractor.extract(rawMul, InputSource.VOICE_WORD_PROBLEM)
+        assertEquals("200 * 50", irMul.normalizedExpression)
+        assertEquals("two hundred times fifty", irMul.rawTranscriptOrText)
+    }
 }

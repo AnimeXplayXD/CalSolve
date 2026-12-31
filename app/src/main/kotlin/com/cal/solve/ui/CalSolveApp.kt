@@ -26,6 +26,10 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -35,7 +39,7 @@ import com.cal.solve.ui.components.CanvasScreen
 import com.cal.solve.ui.components.ConverterSheet
 import com.cal.solve.ui.components.HistorySidebar
 import com.cal.solve.ui.components.KeypadCalculatorContent
-import com.cal.solve.ui.components.ModeSwitcherSheet
+import com.cal.solve.ui.components.MorphingModeSwitcherOverlay
 import com.cal.solve.ui.components.ProblemConfirmationSheet
 import com.cal.solve.ui.components.ScannerScreen
 import com.cal.solve.ui.components.TopActionBar
@@ -61,6 +65,10 @@ fun CalSolveApp(
     val history by vm.historyEntries.collectAsStateWithLifecycle()
     val modelState by vm.modelState.collectAsStateWithLifecycle()
     val engineLoaded by vm.engineLoaded.collectAsStateWithLifecycle()
+    val aiBackendMode by vm.aiBackendMode.collectAsStateWithLifecycle()
+    val activeBackendLabel by vm.activeBackendLabel.collectAsStateWithLifecycle()
+    val lastInferenceMs by vm.lastInferenceMs.collectAsStateWithLifecycle()
+    val backendNotice by vm.backendNotice.collectAsStateWithLifecycle()
     val voiceRecording by vm.voiceRecording.collectAsStateWithLifecycle()
     val voiceAmplitude by vm.voiceAmplitude.collectAsStateWithLifecycle()
     val voiceElapsedSeconds by vm.voiceElapsedSeconds.collectAsStateWithLifecycle()
@@ -69,6 +77,11 @@ fun CalSolveApp(
     var brushPickerVisible by remember { mutableStateOf(false) }
     var canvasClearCounter by remember { mutableIntStateOf(0) }
     var canvasExportProvider by remember { mutableStateOf<(() -> Bitmap?)?>(null) }
+
+    // Track root origin & circular mode button window bounds so the morph overlay aligns to the exact pixel.
+    var rootOriginInWindow by remember { mutableStateOf(Offset.Zero) }
+    var modeButtonWindowBounds by remember { mutableStateOf<Rect?>(null) }
+    val modeButtonLocalBounds = modeButtonWindowBounds?.translate(-rootOriginInWindow.x, -rootOriginInWindow.y)
 
     val openHistory: () -> Unit = { scope.launch { drawerState.open() } }
     val closeHistory: () -> Unit = { scope.launch { drawerState.close() } }
@@ -100,7 +113,10 @@ fun CalSolveApp(
             modifier = Modifier
                 .fillMaxSize()
                 .background(palette.background)
-                .windowInsetsPadding(WindowInsets.safeDrawing),
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .onGloballyPositioned { coords ->
+                    rootOriginInWindow = coords.positionInWindow()
+                },
         ) {
             AnimatedContent(
                 targetState = state.keypadMode == KeypadMode.CANVAS,
@@ -116,15 +132,30 @@ fun CalSolveApp(
                             paper = state.canvasPaper,
                             brushPickerVisible = brushPickerVisible,
                             clearSignal = canvasClearCounter,
+                            canvasEntries = state.canvasEntries,
+                            globalStepByStepEnabled = prefs.stepByStepEnabled,
+                            modeSwitcherExpanded = state.modeSwitcherOpen,
+                            onModeSwitcherBoundsChanged = { modeButtonWindowBounds = it },
+                            onOpenModeSwitcher = {
+                                brushPickerVisible = false
+                                vm.setModeSwitcherOpen(true)
+                            },
                             onSelectTool = vm::selectInkTool,
                             onSelectColor = vm::selectInkColor,
                             onSelectSize = vm::selectStrokeSize,
                             onDismissBrushPicker = { brushPickerVisible = false },
                             onRegisterExportBitmap = { canvasExportProvider = it },
-                            onSolveInk = { bmp ->
+                            onSolveInkGroup = { entryId, bmp, left, top, right, bottom ->
                                 brushPickerVisible = false
-                                vm.onCanvasSolveRequested(bmp)
+                                vm.onCanvasInkSolveRequested(entryId, bmp, left, top, right, bottom)
                             },
+                            onEditEntry = vm::editCanvasEntry,
+                            onRetryEntry = vm::retryCanvasEntry,
+                            onToggleEntrySteps = vm::toggleCanvasEntrySteps,
+                            onRemoveEntry = vm::removeCanvasEntry,
+                            onRemoveEntriesByIds = vm::removeCanvasEntriesByIds,
+                            onClearEntries = vm::clearCanvasEntries,
+                            onOpenAiPack = { vm.setAiPackSheetOpen(true) },
                         )
 
                         // Floating top chrome over the completely blank full-display canvas
@@ -196,6 +227,7 @@ fun CalSolveApp(
                             onToggleSign = vm::toggleSign,
                             onEvaluate = vm::evaluate,
                             onOpenModeSwitcher = { vm.setModeSwitcherOpen(true) },
+                            onModeSwitcherBoundsChanged = { modeButtonWindowBounds = it },
                             onToggleStepByStep = vm::toggleStepByStep,
                             onToggleAngleMode = vm::toggleAngleMode,
                             onToggleSecondFn = vm::toggleSecondFn,
@@ -205,6 +237,18 @@ fun CalSolveApp(
                 }
             }
 
+            // Compact morphing mode selector emerging straight out of the circular mode button
+            MorphingModeSwitcherOverlay(
+                expanded = state.modeSwitcherOpen,
+                anchorBoundsInRoot = modeButtonLocalBounds,
+                currentMode = state.keypadMode,
+                onSelect = {
+                    brushPickerVisible = false
+                    vm.selectKeypadMode(it)
+                },
+                onDismiss = { vm.setModeSwitcherOpen(false) },
+            )
+
             if (state.scannerOpen) {
                 ScannerScreen(
                     startWithPicker = state.scannerStartWithPicker,
@@ -213,17 +257,6 @@ fun CalSolveApp(
                 )
             }
         }
-    }
-
-    if (state.modeSwitcherOpen) {
-        ModeSwitcherSheet(
-            currentMode = state.keypadMode,
-            onSelect = {
-                brushPickerVisible = false
-                vm.selectKeypadMode(it)
-            },
-            onDismiss = { vm.setModeSwitcherOpen(false) },
-        )
     }
 
     if (state.converterOpen) {
@@ -243,7 +276,12 @@ fun CalSolveApp(
         AiModelPackSheet(
             modelState = modelState,
             engineLoaded = engineLoaded,
+            aiBackendMode = aiBackendMode,
+            activeBackendLabel = activeBackendLabel,
+            lastInferenceMs = lastInferenceMs,
+            backendNotice = backendNotice,
             partialBytes = vm.partialModelBytes(),
+            onSelectBackendMode = vm::setAiBackendMode,
             onStartOrResume = vm::startModelDownload,
             onPause = vm::pauseModelDownload,
             onUnloadMemory = vm::unloadAiMemory,

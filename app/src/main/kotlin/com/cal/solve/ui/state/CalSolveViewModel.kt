@@ -14,7 +14,9 @@ import com.cal.solve.contracts.InputSource
 import com.cal.solve.contracts.ModelDownloadState
 import com.cal.solve.contracts.NotebookEntry
 import com.cal.solve.contracts.ProblemIR
+import com.cal.solve.contracts.ProblemKind
 import com.cal.solve.contracts.TogglePreferences
+import com.cal.solve.data.AiBackendMode
 import com.cal.solve.data.CalSolveDatabase
 import com.cal.solve.data.PreferencesStore
 import com.cal.solve.data.RoomCurrencyRateCache
@@ -38,6 +40,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.UUID
@@ -70,6 +73,36 @@ enum class CanvasPaper(val label: String) {
     GRID("Grid"),
 }
 
+enum class CanvasEntryStatus {
+    PARSING,
+    SOLVED,
+    ERROR,
+}
+
+/**
+ * Inline solution rendered directly on the Canvas sheet (for both handwritten ink and voice input)
+ * without opening a confirmation modal or switching back to Classic keypad mode.
+ */
+data class CanvasSolutionEntry(
+    val id: String = UUID.randomUUID().toString(),
+    val source: InputSource,
+    val status: CanvasEntryStatus,
+    val anchorLeftPx: Float = 0f,
+    val anchorTopPx: Float = 0f,
+    val anchorRightPx: Float = 0f,
+    val anchorBottomPx: Float = 0f,
+    val rawTranscriptOrText: String? = null,
+    val normalizedExpression: String = "",
+    val result: SolveResult? = null,
+    val ir: ProblemIR? = null,
+    val errorMessage: String? = null,
+    val needsAiPack: Boolean = false,
+    val pngBytesForRetry: ByteArray? = null,
+    val webpBytesForHistory: ByteArray? = null,
+    val showStepsOverride: Boolean? = null,
+    val isVoiceGenerated: Boolean = false,
+)
+
 data class CalSolveUiState(
     val keypadMode: KeypadMode = KeypadMode.CLASSIC,
     val expression: String = "",
@@ -91,6 +124,8 @@ data class CalSolveUiState(
     val activeInkColor: Color = Color(0xFFF5F5F7),
     val activeStrokeSize: Float = InkTool.PEN.defaultSize,
     val canvasPaper: CanvasPaper = CanvasPaper.BLANK,
+    val canvasEntries: List<CanvasSolutionEntry> = emptyList(),
+    val editingCanvasEntryId: String? = null,
     // Milestone 3: CameraX / Photo Picker + shared editable confirmation preview
     val scannerOpen: Boolean = false,
     val scannerStartWithPicker: Boolean = false,
@@ -112,17 +147,30 @@ class CalSolveViewModel(application: Application) : AndroidViewModel(application
     private val prefsStore = PreferencesStore(application)
     private val currencyRepo = CurrencyRepository(cache = RoomCurrencyRateCache(db.dao(), json))
     private val modelDownloader = ModelPackDownloader(application, viewModelScope)
-    private val aiParser = LiteRtLmProblemParser(modelDownloader, viewModelScope)
+    private val aiParser = LiteRtLmProblemParser(
+        context = application,
+        downloader = modelDownloader,
+        scope = viewModelScope,
+        onAutoFallbackToCpu = {
+            viewModelScope.launch { prefsStore.setAiBackendMode(AiBackendMode.CPU_SAFE) }
+        },
+    )
     private val voiceRecorder = RamOnlyVoiceRecorder(viewModelScope)
 
     val preferences: StateFlow<TogglePreferences> = prefsStore.preferences
         .stateIn(viewModelScope, SharingStarted.Eagerly, TogglePreferences())
+
+    val aiBackendMode: StateFlow<AiBackendMode> = prefsStore.aiBackendMode
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AiBackendMode.CPU_SAFE)
 
     val historyEntries: StateFlow<List<NotebookEntry>> = notebookRepo.observeAllEntries()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val modelState: StateFlow<ModelDownloadState> = modelDownloader.state
     val engineLoaded: StateFlow<Boolean> = aiParser.engineLoaded
+    val activeBackendLabel: StateFlow<String> = aiParser.activeBackendLabel
+    val lastInferenceMs: StateFlow<Long?> = aiParser.lastInferenceMs
+    val backendNotice: StateFlow<String?> = aiParser.backendNotice
     val voiceRecording: StateFlow<Boolean> = voiceRecorder.isRecording
     val voiceAmplitude: StateFlow<Float> = voiceRecorder.amplitude
     val voiceElapsedSeconds: StateFlow<Int> = voiceRecorder.elapsedSeconds
@@ -131,6 +179,11 @@ class CalSolveViewModel(application: Application) : AndroidViewModel(application
     val uiState: StateFlow<CalSolveUiState> = _uiState.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            prefsStore.aiBackendMode.collect { mode ->
+                aiParser.setPreferredBackendMode(mode)
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             notebookRepo.ensureDefaultNotebook()
             currencyRepo.loadInitial()
@@ -428,42 +481,274 @@ class CalSolveViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun onCanvasSolveRequested(bitmap: Bitmap?) {
-        val webp = bitmap?.let { PrivateImageStore.compressToWebpBytes(it) }
+    /**
+     * Directly detects and solves handwritten Canvas strokes inline on the Canvas sheet
+     * (no confirmation modal, no mode switch back to Classic).
+     */
+    fun onCanvasInkSolveRequested(
+        entryId: String,
+        bitmap: Bitmap?,
+        anchorLeftPx: Float,
+        anchorTopPx: Float,
+        anchorRightPx: Float,
+        anchorBottomPx: Float,
+    ) {
+        if (bitmap == null) return
+        val modelReady = modelState.value is ModelDownloadState.Ready
+        val placeholder = CanvasSolutionEntry(
+            id = entryId,
+            source = InputSource.HANDWRITING_INK,
+            status = if (modelReady) CanvasEntryStatus.PARSING else CanvasEntryStatus.ERROR,
+            anchorLeftPx = anchorLeftPx,
+            anchorTopPx = anchorTopPx,
+            anchorRightPx = anchorRightPx,
+            anchorBottomPx = anchorBottomPx,
+            errorMessage = if (modelReady) null else "Offline AI Pack needed to read ink automatically.",
+            needsAiPack = !modelReady,
+        )
+        _uiState.update { it.copy(canvasEntries = it.canvasEntries + placeholder) }
+
+        viewModelScope.launch {
+            val (pngBytes, webpBytes) = withContext(Dispatchers.IO) {
+                val png = PrivateImageStore.encodeBitmapToAiPng(bitmap, maxLongEdgePx = 512)
+                val webp = PrivateImageStore.compressToWebpBytes(bitmap)
+                png to webp
+            }
+            updateCanvasEntry(entryId) {
+                it.copy(pngBytesForRetry = pngBytes, webpBytesForHistory = webpBytes)
+            }
+            if (!modelReady) return@launch
+            parseAndSolveCanvasInk(entryId, pngBytes, webpBytes)
+        }
+    }
+
+    private fun parseAndSolveCanvasInk(
+        entryId: String,
+        pngBytes: ByteArray,
+        webpBytes: ByteArray?,
+    ) {
+        updateCanvasEntry(entryId) {
+            it.copy(status = CanvasEntryStatus.PARSING, errorMessage = null, needsAiPack = false)
+        }
+        viewModelScope.launch {
+            val parsedIr = runCatching {
+                aiParser.parseImageToProblemIr(pngBytes, InputSource.HANDWRITING_INK, mimeType = "image/png")
+            }
+            if (parsedIr.isFailure) {
+                updateCanvasEntry(entryId) {
+                    it.copy(
+                        status = CanvasEntryStatus.ERROR,
+                        errorMessage = parsedIr.exceptionOrNull()?.message ?: "Could not read handwriting.",
+                    )
+                }
+                return@launch
+            }
+
+            val ir = parsedIr.getOrThrow()
+            val prefs = preferences.value.copy(scientificEnabled = true)
+            val solved = runCatching { engine.solveFromIr(ir, prefs) }
+            if (solved.isSuccess) {
+                val result = solved.getOrThrow()
+                updateCanvasEntry(entryId) {
+                    it.copy(
+                        status = CanvasEntryStatus.SOLVED,
+                        ir = ir,
+                        normalizedExpression = result.inputText,
+                        rawTranscriptOrText = ir.rawTranscriptOrText,
+                        result = result,
+                        errorMessage = null,
+                        needsAiPack = false,
+                    )
+                }
+                saveEntryAsync(result, privateImageBytes = webpBytes)
+            } else {
+                updateCanvasEntry(entryId) {
+                    it.copy(
+                        status = CanvasEntryStatus.ERROR,
+                        ir = ir,
+                        normalizedExpression = ir.normalizedExpression,
+                        rawTranscriptOrText = ir.rawTranscriptOrText,
+                        result = null,
+                        errorMessage = solved.exceptionOrNull()?.message ?: "Unable to solve detected expression.",
+                        needsAiPack = false,
+                    )
+                }
+            }
+        }
+    }
+
+    fun editCanvasEntry(entryId: String) {
+        val entry = _uiState.value.canvasEntries.firstOrNull { it.id == entryId } ?: return
         _uiState.update {
             it.copy(
-                pendingCapture = PendingProblemCapture(
-                    source = InputSource.HANDWRITING_INK,
-                    previewBitmap = bitmap,
-                    webpBytes = webp,
-                ),
+                editingCanvasEntryId = entryId,
                 confirmationError = null,
+                pendingCapture = PendingProblemCapture(
+                    source = entry.source,
+                    previewBitmap = null,
+                    webpBytes = entry.webpBytesForHistory,
+                    suggestedExpression = entry.normalizedExpression.ifBlank { entry.ir?.normalizedExpression.orEmpty() },
+                    suggestedKind = entry.ir?.problemType ?: ProblemKind.UNKNOWN,
+                    rawTranscriptOrText = entry.rawTranscriptOrText ?: entry.ir?.rawTranscriptOrText,
+                    targetVariable = entry.ir?.targetVariable,
+                    givenQuantities = entry.ir?.givenQuantities.orEmpty(),
+                    assumptions = entry.ir?.assumptions.orEmpty(),
+                    confidence = entry.ir?.confidence,
+                ),
             )
         }
-        if (webp != null && modelState.value is ModelDownloadState.Ready) {
-            autoReadPendingCaptureWithAi()
+    }
+
+    fun retryCanvasEntry(entryId: String) {
+        val entry = _uiState.value.canvasEntries.firstOrNull { it.id == entryId } ?: return
+        if (entry.source == InputSource.HANDWRITING_INK && entry.pngBytesForRetry != null) {
+            if (modelState.value !is ModelDownloadState.Ready) {
+                setAiPackSheetOpen(true)
+                return
+            }
+            parseAndSolveCanvasInk(entryId, entry.pngBytesForRetry, entry.webpBytesForHistory)
+            return
+        }
+        val ir = entry.ir ?: run {
+            editCanvasEntry(entryId)
+            return
+        }
+        val prefs = preferences.value.copy(scientificEnabled = true)
+        runCatching { engine.solveFromIr(ir, prefs) }
+            .onSuccess { result ->
+                updateCanvasEntry(entryId) {
+                    it.copy(
+                        status = CanvasEntryStatus.SOLVED,
+                        normalizedExpression = result.inputText,
+                        result = result,
+                        errorMessage = null,
+                    )
+                }
+                saveEntryAsync(result, privateImageBytes = entry.webpBytesForHistory)
+            }
+            .onFailure { err ->
+                updateCanvasEntry(entryId) {
+                    it.copy(
+                        status = CanvasEntryStatus.ERROR,
+                        errorMessage = err.message ?: "Unable to solve expression.",
+                    )
+                }
+            }
+    }
+
+    fun toggleCanvasEntrySteps(entryId: String) {
+        val globalSteps = preferences.value.stepByStepEnabled
+        updateCanvasEntry(entryId) { entry ->
+            val current = entry.showStepsOverride ?: globalSteps
+            entry.copy(showStepsOverride = !current)
+        }
+    }
+
+    fun removeCanvasEntry(entryId: String) {
+        _uiState.update { state ->
+            state.copy(canvasEntries = state.canvasEntries.filterNot { it.id == entryId })
+        }
+    }
+
+    fun removeCanvasEntriesByIds(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        _uiState.update { state ->
+            state.copy(canvasEntries = state.canvasEntries.filterNot { it.id in ids })
+        }
+    }
+
+    fun clearCanvasEntries() {
+        _uiState.update { it.copy(canvasEntries = emptyList(), editingCanvasEntryId = null) }
+    }
+
+    private fun updateCanvasEntry(
+        entryId: String,
+        transform: (CanvasSolutionEntry) -> CanvasSolutionEntry,
+    ) {
+        _uiState.update { state ->
+            state.copy(
+                canvasEntries = state.canvasEntries.map { entry ->
+                    if (entry.id == entryId) transform(entry) else entry
+                },
+            )
         }
     }
 
     fun dismissPendingCapture() {
-        _uiState.update { it.copy(pendingCapture = null, confirmationError = null, isAiParsing = false) }
+        _uiState.update {
+            it.copy(
+                pendingCapture = null,
+                editingCanvasEntryId = null,
+                confirmationError = null,
+                isAiParsing = false,
+            )
+        }
     }
 
     fun confirmAndSolvePending(ir: ProblemIR, webpBytes: ByteArray?) {
         val prefs = preferences.value.copy(scientificEnabled = true)
+        val editingId = _uiState.value.editingCanvasEntryId
+        val stayOnCanvas = editingId != null ||
+            _uiState.value.keypadMode == KeypadMode.CANVAS ||
+            ir.source == InputSource.HANDWRITING_INK
+
         runCatching {
             engine.solveFromIr(ir, prefs)
         }.onSuccess { result ->
-            _uiState.update {
-                it.copy(
-                    pendingCapture = null,
-                    confirmationError = null,
-                    keypadMode = if (result.requiresScientificToggle) KeypadMode.SCIENTIFIC else KeypadMode.CLASSIC,
-                    expression = result.inputText,
-                    lastResult = result,
-                    previewResult = result.finalAnswerPlain,
-                    errorMessage = null,
-                )
+            if (stayOnCanvas) {
+                _uiState.update { state ->
+                    val updatedEntries = if (editingId != null && state.canvasEntries.any { it.id == editingId }) {
+                        state.canvasEntries.map { entry ->
+                            if (entry.id == editingId) {
+                                entry.copy(
+                                    status = CanvasEntryStatus.SOLVED,
+                                    ir = ir,
+                                    normalizedExpression = result.inputText,
+                                    rawTranscriptOrText = ir.rawTranscriptOrText,
+                                    result = result,
+                                    errorMessage = null,
+                                    needsAiPack = false,
+                                )
+                            } else {
+                                entry
+                            }
+                        }
+                    } else {
+                        state.canvasEntries + CanvasSolutionEntry(
+                            source = ir.source,
+                            status = CanvasEntryStatus.SOLVED,
+                            ir = ir,
+                            normalizedExpression = result.inputText,
+                            rawTranscriptOrText = ir.rawTranscriptOrText,
+                            result = result,
+                            webpBytesForHistory = webpBytes,
+                            isVoiceGenerated = ir.source == InputSource.VOICE_WORD_PROBLEM,
+                        )
+                    }
+                    state.copy(
+                        pendingCapture = null,
+                        editingCanvasEntryId = null,
+                        confirmationError = null,
+                        keypadMode = KeypadMode.CANVAS,
+                        canvasEntries = updatedEntries,
+                        lastResult = result,
+                        previewResult = result.finalAnswerPlain,
+                        errorMessage = null,
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        pendingCapture = null,
+                        editingCanvasEntryId = null,
+                        confirmationError = null,
+                        keypadMode = if (result.requiresScientificToggle) KeypadMode.SCIENTIFIC else KeypadMode.CLASSIC,
+                        expression = result.inputText,
+                        lastResult = result,
+                        previewResult = result.finalAnswerPlain,
+                        errorMessage = null,
+                    )
+                }
             }
             saveEntryAsync(result, privateImageBytes = webpBytes)
         }.onFailure { err ->
@@ -474,6 +759,13 @@ class CalSolveViewModel(application: Application) : AndroidViewModel(application
     }
 
     // ---- Milestone 4: Offline Gemma 4 E2B pack, LiteRT-LM parsing & RAM-only mic ----
+
+    fun setAiBackendMode(mode: AiBackendMode) {
+        viewModelScope.launch {
+            prefsStore.setAiBackendMode(mode)
+            aiParser.setPreferredBackendMode(mode)
+        }
+    }
 
     fun setAiPackSheetOpen(open: Boolean) {
         if (open) modelDownloader.refreshInstalledState()
@@ -572,31 +864,70 @@ class CalSolveViewModel(application: Application) : AndroidViewModel(application
     fun stopVoiceAndParse() {
         if (_uiState.value.isAiParsing) return
         val buffer = voiceRecorder.stopAndTakeBuffer() ?: return
+        val stayOnCanvas = _uiState.value.keypadMode == KeypadMode.CANVAS
         _uiState.update { it.copy(isAiParsing = true, voiceError = null) }
         viewModelScope.launch {
             runCatching {
                 // Always zeroes PCM bytes inside parseAudioToProblemIr's .use {} block.
                 aiParser.parseAudioToProblemIr(buffer)
             }.onSuccess { ir ->
-                _uiState.update {
-                    it.copy(
-                        voiceSheetOpen = false,
-                        isAiParsing = false,
-                        voiceError = null,
-                        confirmationError = null,
-                        pendingCapture = PendingProblemCapture(
+                if (stayOnCanvas) {
+                    val prefs = preferences.value.copy(scientificEnabled = true)
+                    val solved = runCatching { engine.solveFromIr(ir, prefs) }
+                    val entry = if (solved.isSuccess) {
+                        val result = solved.getOrThrow()
+                        saveEntryAsync(result)
+                        CanvasSolutionEntry(
                             source = InputSource.VOICE_WORD_PROBLEM,
-                            previewBitmap = null,
-                            webpBytes = null,
-                            suggestedExpression = ir.normalizedExpression,
-                            suggestedKind = ir.problemType,
+                            status = CanvasEntryStatus.SOLVED,
+                            ir = ir,
+                            normalizedExpression = result.inputText,
                             rawTranscriptOrText = ir.rawTranscriptOrText,
-                            targetVariable = ir.targetVariable,
-                            givenQuantities = ir.givenQuantities,
-                            assumptions = ir.assumptions,
-                            confidence = ir.confidence,
-                        ),
-                    )
+                            result = result,
+                            isVoiceGenerated = true,
+                        )
+                    } else {
+                        CanvasSolutionEntry(
+                            source = InputSource.VOICE_WORD_PROBLEM,
+                            status = CanvasEntryStatus.ERROR,
+                            ir = ir,
+                            normalizedExpression = ir.normalizedExpression,
+                            rawTranscriptOrText = ir.rawTranscriptOrText,
+                            errorMessage = solved.exceptionOrNull()?.message ?: "Could not verify spoken equation.",
+                            isVoiceGenerated = true,
+                        )
+                    }
+                    _uiState.update {
+                        it.copy(
+                            voiceSheetOpen = false,
+                            isAiParsing = false,
+                            voiceError = null,
+                            confirmationError = null,
+                            keypadMode = KeypadMode.CANVAS,
+                            canvasEntries = it.canvasEntries + entry,
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            voiceSheetOpen = false,
+                            isAiParsing = false,
+                            voiceError = null,
+                            confirmationError = null,
+                            pendingCapture = PendingProblemCapture(
+                                source = InputSource.VOICE_WORD_PROBLEM,
+                                previewBitmap = null,
+                                webpBytes = null,
+                                suggestedExpression = ir.normalizedExpression,
+                                suggestedKind = ir.problemType,
+                                rawTranscriptOrText = ir.rawTranscriptOrText,
+                                targetVariable = ir.targetVariable,
+                                givenQuantities = ir.givenQuantities,
+                                assumptions = ir.assumptions,
+                                confidence = ir.confidence,
+                            ),
+                        )
+                    }
                 }
             }.onFailure { err ->
                 _uiState.update {

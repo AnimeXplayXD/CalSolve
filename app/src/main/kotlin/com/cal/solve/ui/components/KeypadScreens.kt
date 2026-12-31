@@ -36,7 +36,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -62,6 +66,7 @@ fun KeypadCalculatorContent(
     onToggleSign: () -> Unit,
     onEvaluate: () -> Unit,
     onOpenModeSwitcher: () -> Unit,
+    onModeSwitcherBoundsChanged: (Rect) -> Unit,
     onToggleStepByStep: () -> Unit,
     onToggleAngleMode: () -> Unit,
     onToggleSecondFn: () -> Unit,
@@ -137,6 +142,7 @@ fun KeypadCalculatorContent(
                         onToggleSign = onToggleSign,
                         onEvaluate = onEvaluate,
                         onOpenModeSwitcher = onOpenModeSwitcher,
+                        onModeSwitcherBoundsChanged = onModeSwitcherBoundsChanged,
                         onToggleAngleMode = onToggleAngleMode,
                         onToggleSecondFn = onToggleSecondFn,
                     )
@@ -188,6 +194,7 @@ fun KeypadCalculatorContent(
                     onToggleSign = onToggleSign,
                     onEvaluate = onEvaluate,
                     onOpenModeSwitcher = onOpenModeSwitcher,
+                    onModeSwitcherBoundsChanged = onModeSwitcherBoundsChanged,
                     onToggleAngleMode = onToggleAngleMode,
                     onToggleSecondFn = onToggleSecondFn,
                 )
@@ -297,6 +304,7 @@ private fun KeypadSwitchContainer(
     onToggleSign: () -> Unit,
     onEvaluate: () -> Unit,
     onOpenModeSwitcher: () -> Unit,
+    onModeSwitcherBoundsChanged: (Rect) -> Unit,
     onToggleAngleMode: () -> Unit,
     onToggleSecondFn: () -> Unit,
 ) {
@@ -311,24 +319,28 @@ private fun KeypadSwitchContainer(
                 secondFn = state.secondFnActive,
                 angleMode = preferences.angleMode,
                 keyHeight = sciKeyHeight,
+                modeSwitcherExpanded = state.modeSwitcherOpen,
                 onToken = onToken,
                 onBackspace = onBackspace,
                 onClear = onClear,
                 onToggleSign = onToggleSign,
                 onEvaluate = onEvaluate,
                 onOpenModeSwitcher = onOpenModeSwitcher,
+                onModeSwitcherBoundsChanged = onModeSwitcherBoundsChanged,
                 onToggleAngleMode = onToggleAngleMode,
                 onToggleSecondFn = onToggleSecondFn,
             )
         } else {
             ClassicPad(
                 keyHeight = classicKeyHeight,
+                modeSwitcherExpanded = state.modeSwitcherOpen,
                 onToken = onToken,
                 onBackspace = onBackspace,
                 onClear = onClear,
                 onToggleSign = onToggleSign,
                 onEvaluate = onEvaluate,
                 onOpenModeSwitcher = onOpenModeSwitcher,
+                onModeSwitcherBoundsChanged = onModeSwitcherBoundsChanged,
             )
         }
     }
@@ -337,12 +349,14 @@ private fun KeypadSwitchContainer(
 @Composable
 private fun ClassicPad(
     keyHeight: Dp?,
+    modeSwitcherExpanded: Boolean,
     onToken: (String) -> Unit,
     onBackspace: () -> Unit,
     onClear: () -> Unit,
     onToggleSign: () -> Unit,
     onEvaluate: () -> Unit,
     onOpenModeSwitcher: () -> Unit,
+    onModeSwitcherBoundsChanged: (Rect) -> Unit,
 ) {
     val gap = if (keyHeight != null && keyHeight < 56.dp) 8.dp else 12.dp
     Column(verticalArrangement = Arrangement.spacedBy(gap)) {
@@ -383,6 +397,8 @@ private fun ClassicPad(
                 modifier = Modifier.weight(1f),
                 aspect = if (keyHeight == null) 1f else null,
                 height = keyHeight,
+                hiddenDuringMorph = modeSwitcherExpanded,
+                onBoundsChanged = onModeSwitcherBoundsChanged,
                 onClick = onOpenModeSwitcher,
             )
             CalcKey("0", TactileTone.DIGIT, Modifier.weight(1f), keyHeight = keyHeight) { onToken("0") }
@@ -397,12 +413,14 @@ private fun ScientificPad(
     secondFn: Boolean,
     angleMode: AngleMode,
     keyHeight: Dp,
+    modeSwitcherExpanded: Boolean,
     onToken: (String) -> Unit,
     onBackspace: () -> Unit,
     onClear: () -> Unit,
     onToggleSign: () -> Unit,
     onEvaluate: () -> Unit,
     onOpenModeSwitcher: () -> Unit,
+    onModeSwitcherBoundsChanged: (Rect) -> Unit,
     onToggleAngleMode: () -> Unit,
     onToggleSecondFn: () -> Unit,
 ) {
@@ -468,7 +486,13 @@ private fun ScientificPad(
             CompactKey("+", TactileTone.OPERATOR, Modifier.weight(1f), h, 24.sp) { onToken("+") }
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-            ModeSwitcherKey(Modifier.weight(1f), height = h, onClick = onOpenModeSwitcher)
+            ModeSwitcherKey(
+                Modifier.weight(1f),
+                height = h,
+                hiddenDuringMorph = modeSwitcherExpanded,
+                onBoundsChanged = onModeSwitcherBoundsChanged,
+                onClick = onOpenModeSwitcher,
+            )
             CompactKey(",", TactileTone.SCIENTIFIC, Modifier.weight(1f), h, 20.sp) { onToken(", ") }
             CompactKey("0", TactileTone.DIGIT, Modifier.weight(1f), h) { onToken("0") }
             CompactKey(".", TactileTone.DIGIT, Modifier.weight(1f), h, 22.sp) { onToken(".") }
@@ -482,6 +506,8 @@ private fun ModeSwitcherKey(
     modifier: Modifier,
     aspect: Float? = null,
     height: Dp? = null,
+    hiddenDuringMorph: Boolean = false,
+    onBoundsChanged: (Rect) -> Unit,
     onClick: () -> Unit,
 ) {
     val palette = LocalCalSolvePalette.current
@@ -493,7 +519,11 @@ private fun ModeSwitcherKey(
     TactileButton(
         tone = TactileTone.MODE_SWITCHER,
         onClick = onClick,
-        modifier = sized,
+        modifier = sized
+            .alpha(if (hiddenDuringMorph) 0f else 1f)
+            .onGloballyPositioned { coords ->
+                onBoundsChanged(coords.boundsInWindow())
+            },
         contentDescription = "Switch mode: Classic, Scientific, or Canvas",
     ) { _ ->
         MathEmblemIcon(

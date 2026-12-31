@@ -2,7 +2,9 @@ package com.cal.solve.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cal.solve.ai.GemmaModelSpecs
 import com.cal.solve.contracts.ModelDownloadState
+import com.cal.solve.data.AiBackendMode
 import com.cal.solve.ui.theme.LocalCalSolvePalette
 import com.cal.solve.ui.theme.TactileButton
 import com.cal.solve.ui.theme.TactileTone
@@ -44,7 +47,12 @@ import com.cal.solve.ui.theme.TactileTone
 fun AiModelPackSheet(
     modelState: ModelDownloadState,
     engineLoaded: Boolean,
+    aiBackendMode: AiBackendMode,
+    activeBackendLabel: String,
+    lastInferenceMs: Long?,
+    backendNotice: String?,
     partialBytes: Long,
+    onSelectBackendMode: (AiBackendMode) -> Unit,
     onStartOrResume: () -> Unit,
     onPause: () -> Unit,
     onUnloadMemory: () -> Unit,
@@ -176,12 +184,80 @@ fun AiModelPackSheet(
                         Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = palette.success, modifier = Modifier.size(19.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = if (engineLoaded) "Ready · Loaded in RAM" else "Ready · Unloaded (idle)",
+                            text = buildString {
+                                append(if (engineLoaded) "Ready · $activeBackendLabel (warm)" else "Ready · Idle")
+                                if (lastInferenceMs != null) {
+                                    append(" · ${"%.2f".format(lastInferenceMs / 1000.0)}s last")
+                                }
+                            },
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.success,
                         )
                     }
+
+                    // Acceleration backend selector (CPU safe default; GPU Text keeps vision on CPU to avoid MediaTek GPU vision crashes)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.cardSurface)
+                            .border(0.75.dp, palette.hairline, RoundedCornerShape(14.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Compute Backend",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textPrimary,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            AiBackendMode.entries.forEach { option ->
+                                val selected = option == aiBackendMode
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (selected) palette.accentSoft else palette.elevatedSheet)
+                                        .border(
+                                            0.9.dp,
+                                            if (selected) palette.accent else palette.hairline,
+                                            RoundedCornerShape(10.dp),
+                                        )
+                                        .clickable { onSelectBackendMode(option) }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = option.label,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (selected) palette.accent else palette.textSecondary,
+                                    )
+                                }
+                            }
+                        }
+                        if (backendNotice != null) {
+                            Text(
+                                text = backendNotice,
+                                fontSize = 11.sp,
+                                color = palette.danger,
+                                lineHeight = 15.sp,
+                            )
+                        } else {
+                            Text(
+                                text = "GPU Text keeps vision on CPU with an auto-crash guard. NPU (e.g. MediaTek APU 780) requires a chipset-compiled NeuroPilot model pack.",
+                                fontSize = 10.sp,
+                                color = palette.textSecondary,
+                                lineHeight = 14.sp,
+                            )
+                        }
+                    }
+
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         if (engineLoaded) {
                             TactileButton(

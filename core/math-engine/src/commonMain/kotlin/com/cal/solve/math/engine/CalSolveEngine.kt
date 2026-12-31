@@ -33,6 +33,7 @@ class CalSolveEngine(
         mode: CalculatorMode = if (preferences.scientificEnabled) CalculatorMode.SCIENTIFIC else CalculatorMode.SIMPLE,
         inputSource: InputSource = InputSource.KEYPAD,
     ): SolveResult {
+        val sanitizedInput = MathParser.sanitizeExpression(input)
         val expr = MathParser.parse(input)
 
         val scientificRequired = expr.usesScientificFeatures()
@@ -43,20 +44,20 @@ class CalSolveEngine(
         if (scientificRequired && !scientificAllowed) {
             throw FeatureDisabledException(
                 requiredToggle = "scientificEnabled",
-                message = "Enable 'Functions / Scientific' or switch to 'Math Notes' to evaluate '${input.trim()}'.",
+                message = "Enable 'Functions / Scientific' or switch to 'Math Notes' to evaluate '${sanitizedInput.trim()}'.",
             )
         }
 
         // Check percentage adjustments first (150 + 18%, 500 - 20%, 20% of 450)
-        PercentageSolver.trySolveAst(input, expr, preferences, mode, inputSource)?.let {
+        PercentageSolver.trySolveAst(sanitizedInput, expr, preferences, mode, inputSource)?.let {
             return it
         }
 
         return when (expr) {
-            is Expr.Equation -> EquationSolver.solve(input, expr, preferences, mode, inputSource)
-            is Expr.DerivativeExpr -> DerivativeSolver.solve(input, expr, mode, inputSource, verifier)
-            is Expr.IntegralExpr -> IntegralSolver.solve(input, expr, preferences, mode, inputSource, verifier)
-            else -> ArithmeticSolver.solve(input, expr, preferences, mode, inputSource)
+            is Expr.Equation -> EquationSolver.solve(sanitizedInput, expr, preferences, mode, inputSource)
+            is Expr.DerivativeExpr -> DerivativeSolver.solve(sanitizedInput, expr, mode, inputSource, verifier)
+            is Expr.IntegralExpr -> IntegralSolver.solve(sanitizedInput, expr, preferences, mode, inputSource, verifier)
+            else -> ArithmeticSolver.solve(sanitizedInput, expr, preferences, mode, inputSource)
         }
     }
 
@@ -71,18 +72,29 @@ class CalSolveEngine(
         val mode = CalculatorMode.MATH_NOTES
         return when (ir.problemType) {
             ProblemKind.FINANCE_INTEREST -> {
-                val p = findQuantity(ir, "principal", "p")
-                val r = findQuantity(ir, "rate", "r")
-                val t = findQuantity(ir, "years", "time", "t")
-                val n = ir.givenQuantities.firstOrNull { it.label.lowercase() in setOf("compounds", "n") }
-                    ?.value?.toIntOrNull() ?: 12
+                val p = findNumericQuantity(ir, "principal", "p")
+                val r = findNumericQuantity(ir, "rate", "r")
+                val t = findNumericQuantity(ir, "years", "time", "t")
+                val nRaw = ir.givenQuantities.firstOrNull { it.label.lowercase() in setOf("compounds", "n") }
+                    ?.value?.let(::cleanNumericString)
+                val n = nRaw?.toDoubleOrNull()?.toInt()?.takeIf { it > 0 } ?: 12
                 PercentageSolver.solveCompoundInterest(p, r, t, n)
             }
             ProblemKind.FINANCE_EMI -> {
-                val p = findQuantity(ir, "principal", "loan", "p")
-                val r = findQuantity(ir, "rate", "r")
-                val m = findQuantity(ir, "months", "tenure", "n").toInt()
-                PercentageSolver.solveEmi(p, r, m)
+                val p = findNumericQuantity(ir, "principal", "loan", "p")
+                val r = findNumericQuantity(ir, "rate", "r")
+                val tenureSpec = ir.givenQuantities.firstOrNull { q ->
+                    listOf("months", "tenure", "n", "years", "time").any { it.equals(q.label, ignoreCase = true) }
+                } ?: throw IllegalArgumentException("Missing required quantity (months/tenure/n) in ProblemIR.")
+                val rawNum = cleanNumericString(tenureSpec.value).toDoubleOrNull()
+                    ?: throw IllegalArgumentException("Invalid loan tenure '${tenureSpec.value}'.")
+                val unitLower = (tenureSpec.unit ?: tenureSpec.label).lowercase()
+                val months = if (unitLower.contains("year") || unitLower == "yr" || unitLower == "y") {
+                    (rawNum * 12.0).toInt()
+                } else {
+                    rawNum.toInt()
+                }
+                PercentageSolver.solveEmi(p, r, months)
             }
             else -> solve(
                 input = ir.normalizedExpression,
@@ -93,7 +105,19 @@ class CalSolveEngine(
         }
     }
 
-    private fun findQuantity(ir: ProblemIR, vararg labels: String): String =
-        ir.givenQuantities.firstOrNull { q -> labels.any { it.equals(q.label, ignoreCase = true) } }?.value
+    private fun findNumericQuantity(ir: ProblemIR, vararg labels: String): String {
+        val raw = ir.givenQuantities.firstOrNull { q -> labels.any { it.equals(q.label, ignoreCase = true) } }?.value
             ?: throw IllegalArgumentException("Missing required quantity (${labels.joinToString("/")}) in ProblemIR.")
+        val cleaned = cleanNumericString(raw)
+        require(cleaned.isNotEmpty()) { "Invalid numeric value '$raw'." }
+        return cleaned
+    }
+
+    private fun cleanNumericString(raw: String): String {
+        val noCurrencyOrCommas = raw.trim()
+            .replace(Regex("""[₹$€£¥,%]"""), "")
+            .replace(Regex("""\b(?:INR|USD|EUR|GBP|Rs\.?)\b""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        return Regex("""-?\d+(?:\.\d+)?""").find(noCurrencyOrCommas)?.value.orEmpty()
+    }
 }

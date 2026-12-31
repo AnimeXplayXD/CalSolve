@@ -4,6 +4,7 @@ import com.cal.solve.contracts.InputSource
 import com.cal.solve.contracts.ProblemIR
 import com.cal.solve.contracts.ProblemKind
 import com.cal.solve.contracts.QuantitySpec
+import com.cal.solve.math.parser.MathParser
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -14,30 +15,17 @@ import kotlinx.serialization.json.Json
 object ProblemIrJsonExtractor {
 
     const val SYSTEM_INSTRUCTION: String = """
-You are a strict math problem parser for CalSolve.
-Your ONLY job is to read the user's image, handwriting, spoken audio, or text and convert it into a single JSON object matching this schema.
-NEVER solve the problem or output the final numeric answer.
-
-Schema:
-{
-  "problemType": one of ["ARITHMETIC","PERCENTAGE","FINANCE_INTEREST","FINANCE_EMI","LINEAR_EQUATION","QUADRATIC_EQUATION","DERIVATIVE","INDEFINITE_INTEGRAL","DEFINITE_INTEGRAL","UNIT_CONVERSION","CURRENCY_CONVERSION","WORD_PROBLEM","UNKNOWN"],
-  "normalizedExpression": string using CalSolve syntax,
-  "rawTranscriptOrText": exact transcribed text or problem wording,
-  "targetVariable": string or null,
-  "givenQuantities": [{"label": string, "value": string, "unit": string or null}],
-  "assumptions": [string]
-}
-
-Normalized syntax rules:
-- Arithmetic / percent: "0.1 + 0.2", "20% of 450", "150 + 18%", "500 - 20%"
-- Equations: "2x + 5 = 15", "x^2 - 5x + 6 = 0"
-- Derivatives: "d/dx(x^3 + 2x)"
-- Indefinite integrals: "int(x^2 + 3x, x)"
-- Definite integrals: "int(x^2, x, 0, 2)"
-- EMI loans: problemType="FINANCE_EMI", normalizedExpression="EMI", givenQuantities with labels "principal", "rate" (annual %), "months"
-- Compound interest: problemType="FINANCE_INTEREST", normalizedExpression="compound_interest", givenQuantities with labels "principal", "rate" (annual %), "years", optional "compounds" (default 12)
-
-Output ONLY raw JSON. No markdown fences, no commentary.
+Parse the math image, handwriting, audio, or text into ONE raw JSON object. NEVER solve or give the final answer.
+JSON keys:
+{"problemType":"ARITHMETIC|PERCENTAGE|FINANCE_INTEREST|FINANCE_EMI|LINEAR_EQUATION|QUADRATIC_EQUATION|DERIVATIVE|INDEFINITE_INTEGRAL|DEFINITE_INTEGRAL|UNIT_CONVERSION|CURRENCY_CONVERSION|WORD_PROBLEM|UNKNOWN","normalizedExpression":"...","rawTranscriptOrText":"...","targetVariable":null,"givenQuantities":[{"label":"","value":"","unit":null}],"assumptions":[]}
+Rules:
+- Arithmetic/percent: "0.1 + 0.2", "20% of 450", "150 + 18%", "500 - 20%". Strip trailing "=", "= ?", or blanks (e.g. "2+2+1=" -> "2 + 2 + 1").
+- Use * for multiply (never x), / for divide, ^ for power. No commas or currency symbols in numbers.
+- Equations: "2x + 5 = 15", "x^2 - 5x + 6 = 0". Calculus: "d/dx(x^3 + 2x)", "int(x^2 + 3x, x)", "int(x^2, x, 0, 2)".
+- EMI: problemType="FINANCE_EMI", normalizedExpression="EMI", quantities labels "principal", "rate", "months".
+- Compound interest: problemType="FINANCE_INTEREST", normalizedExpression="compound_interest", quantities labels "principal", "rate", "years", optional "compounds".
+- Put the exact transcribed words/symbols in rawTranscriptOrText.
+- Output JSON only. No markdown, no explanation.
 """
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -60,10 +48,15 @@ Output ONLY raw JSON. No markdown fences, no commentary.
             if (parsed != null && parsed.normalizedExpression.isNotBlank()) {
                 val kind = runCatching { ProblemKind.valueOf(parsed.problemType.trim().uppercase()) }
                     .getOrDefault(ProblemKind.UNKNOWN)
+                val normalizedExpr = if (kind == ProblemKind.FINANCE_EMI || kind == ProblemKind.FINANCE_INTEREST) {
+                    parsed.normalizedExpression.trim()
+                } else {
+                    MathParser.sanitizeExpression(parsed.normalizedExpression)
+                }
                 return ProblemIR(
                     source = source,
                     problemType = kind,
-                    normalizedExpression = parsed.normalizedExpression.trim(),
+                    normalizedExpression = normalizedExpr,
                     rawTranscriptOrText = parsed.rawTranscriptOrText?.trim(),
                     targetVariable = parsed.targetVariable?.trim()?.takeIf { it.isNotEmpty() },
                     givenQuantities = parsed.givenQuantities,
@@ -72,14 +65,14 @@ Output ONLY raw JSON. No markdown fences, no commentary.
             }
         }
         // Safe fallback: let user review/fix raw output in ProblemConfirmationSheet.
-        val fallback = cleaned.lineSequence()
+        val fallbackRaw = cleaned.lineSequence()
             .map { it.trim() }
             .firstOrNull { it.isNotEmpty() }
             .orEmpty()
         return ProblemIR(
             source = source,
             problemType = ProblemKind.UNKNOWN,
-            normalizedExpression = fallback,
+            normalizedExpression = MathParser.sanitizeExpression(fallbackRaw),
             rawTranscriptOrText = cleaned.ifBlank { null },
             assumptions = listOf("Model returned non-JSON text; please verify expression before solving."),
         )

@@ -12,6 +12,11 @@ import kotlinx.coroutines.flow.map
 
 private val Context.calSolveDataStore by preferencesDataStore(name = "calsolve_prefs")
 
+enum class AiBackendMode(val label: String) {
+    CPU_SAFE("CPU (Safe)"),
+    GPU_TEXT("GPU Text (Fast)"),
+}
+
 /**
  * Persists user toggle choices locally via DataStore.
  * `stepByStepEnabled` strictly defaults to `false` (answer-only, Apple Math Notes style).
@@ -24,6 +29,7 @@ class PreferencesStore(private val context: Context) {
         val STEP_BY_STEP_ENABLED = booleanPreferencesKey("step_by_step_enabled")
         val ANGLE_MODE = stringPreferencesKey("angle_mode")
         val PREFER_EXACT_FRACTIONS = booleanPreferencesKey("prefer_exact_fractions")
+        val AI_BACKEND_MODE = stringPreferencesKey("ai_backend_mode")
     }
 
     val preferences: Flow<TogglePreferences> = context.calSolveDataStore.data.map { prefs ->
@@ -36,6 +42,17 @@ class PreferencesStore(private val context: Context) {
                 .getOrDefault(AngleMode.DEG),
             preferExactFractions = prefs[Keys.PREFER_EXACT_FRACTIONS] ?: true,
         )
+    }
+
+    val aiBackendMode: Flow<AiBackendMode> = context.calSolveDataStore.data.map { prefs ->
+        runCatching { AiBackendMode.valueOf(prefs[Keys.AI_BACKEND_MODE] ?: AiBackendMode.CPU_SAFE.name) }
+            .getOrDefault(AiBackendMode.CPU_SAFE)
+    }
+
+    suspend fun setAiBackendMode(mode: AiBackendMode) {
+        context.calSolveDataStore.edit { prefs ->
+            prefs[Keys.AI_BACKEND_MODE] = mode.name
+        }
     }
 
     suspend fun update(transform: (TogglePreferences) -> TogglePreferences) {
