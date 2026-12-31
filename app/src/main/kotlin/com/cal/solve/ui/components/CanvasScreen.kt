@@ -13,13 +13,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -85,7 +83,7 @@ import com.cal.solve.ui.theme.TactileTone
  * Full-screen blank Canvas mode powered by Jetpack Ink 1.0.0 (`androidx.ink`):
  * - Accepts BOTH stylus AND finger touches identically as smooth low-latency ink.
  * - All keypad buttons are removed for an uncluttered full-display math sheet.
- * - Includes persistent left-edge swipe strip to open the History sidebar without fighting drawing.
+ * - History sidebar opens strictly via the top-left menu button (no swipe-to-open gesture).
  */
 @Composable
 fun CanvasScreen(
@@ -98,7 +96,6 @@ fun CanvasScreen(
     onSelectTool: (InkTool) -> Unit,
     onSelectColor: (Color) -> Unit,
     onSelectSize: (Float) -> Unit,
-    onLeftEdgeSwipe: () -> Unit,
     onRegisterExportBitmap: ((() -> Bitmap?) -> Unit),
     onSolveInk: (Bitmap?) -> Unit,
     modifier: Modifier = Modifier,
@@ -122,15 +119,56 @@ fun CanvasScreen(
     }
 
     val renderCurrentBitmap: () -> Bitmap? = {
-        if (surfaceSize.width <= 0 || surfaceSize.height <= 0) {
+        if (surfaceSize.width <= 0 || surfaceSize.height <= 0 || strokes.isEmpty()) {
             null
         } else {
-            val bmp = Bitmap.createBitmap(surfaceSize.width, surfaceSize.height, Bitmap.Config.ARGB_8888)
-            val canvas = AndroidCanvas(bmp)
-            canvas.drawColor(palette.background.toArgb())
+            // Compute tight bounding box around drawn strokes so vision/OCR sees crisp, large glyphs.
+            var minX = Float.POSITIVE_INFINITY
+            var minY = Float.POSITIVE_INFINITY
+            var maxX = Float.NEGATIVE_INFINITY
+            var maxY = Float.NEGATIVE_INFINITY
             strokes.forEach { stroke ->
+                stroke.shape.computeBoundingBox()?.let { b ->
+                    if (b.xMin < minX) minX = b.xMin
+                    if (b.yMin < minY) minY = b.yMin
+                    if (b.xMax > maxX) maxX = b.xMax
+                    if (b.yMax > maxY) maxY = b.yMax
+                }
+            }
+            if (!minX.isFinite()) {
+                minX = 0f; minY = 0f
+                maxX = surfaceSize.width.toFloat(); maxY = surfaceSize.height.toFloat()
+            }
+            val pad = 48f
+            val cropLeft = (minX - pad).coerceAtLeast(0f)
+            val cropTop = (minY - pad).coerceAtLeast(0f)
+            val cropRight = (maxX + pad).coerceAtMost(surfaceSize.width.toFloat())
+            val cropBottom = (maxY + pad).coerceAtMost(surfaceSize.height.toFloat())
+            val cropW = (cropRight - cropLeft).coerceAtLeast(64f)
+            val cropH = (cropBottom - cropTop).coerceAtLeast(64f)
+            val maxSide = 768f
+            val scale = minOf(1.5f, maxSide / maxOf(cropW, cropH))
+            val outW = (cropW * scale).toInt().coerceAtLeast(64)
+            val outH = (cropH * scale).toInt().coerceAtLeast(64)
+
+            val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            val canvas = AndroidCanvas(bmp)
+            // High-contrast dark ink on white paper dramatically improves vision handwriting accuracy.
+            canvas.drawColor(android.graphics.Color.WHITE)
+            val transform = AndroidMatrix().apply {
+                postTranslate(-cropLeft, -cropTop)
+                postScale(scale, scale)
+            }
+            strokes.forEach { stroke ->
+                val darkBrush = Brush.createWithColorIntArgb(
+                    family = stroke.brush.family,
+                    colorIntArgb = android.graphics.Color.rgb(18, 18, 22),
+                    size = maxOf(stroke.brush.size, 8f),
+                    epsilon = stroke.brush.epsilon,
+                )
+                val darkStroke = Stroke(brush = darkBrush, inputs = stroke.inputs)
                 canvas.withSave {
-                    strokeRenderer.draw(canvas, stroke, identityAndroidMatrix)
+                    strokeRenderer.draw(canvas, darkStroke, transform)
                 }
             }
             bmp
@@ -221,28 +259,6 @@ fun CanvasScreen(
                     },
             )
         }
-
-        // Subtle thin left-edge swipe handle so users can swipe open the History sidebar
-        // in Canvas mode without interfering with drawing near the rest of the screen.
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .width(20.dp)
-                .fillMaxHeight()
-                .pointerInput(Unit) {
-                    var totalDx = 0f
-                    detectHorizontalDragGestures(
-                        onDragStart = { totalDx = 0f },
-                        onHorizontalDrag = { _, dragAmount ->
-                            totalDx += dragAmount
-                            if (totalDx > 36f) {
-                                totalDx = 0f
-                                onLeftEdgeSwipe()
-                            }
-                        },
-                    )
-                },
-        )
 
         // Floating Pencil / Stylus variation picker (opened via top-right brush button)
         AnimatedVisibility(

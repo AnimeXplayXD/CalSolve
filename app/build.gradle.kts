@@ -15,8 +15,8 @@ android {
         applicationId = "com.cal.solve"
         minSdk = 33
         targetSdk = 37
-        versionCode = 5
-        versionName = "1.0.0-m5"
+        versionCode = 6
+        versionName = "1.0.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

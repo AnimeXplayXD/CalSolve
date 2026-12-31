@@ -29,21 +29,18 @@ struct StepSheetWebView: UIViewRepresentable {
     }
 
     private func buildPayloadJSON(result: SolveResult) -> String {
-        let stepDicts: [[String: Any]] = result.steps.map { step in
+        let filtered = result.steps.filter { $0.category != .verify }
+        let mathOnly = filtered.isEmpty ? result.steps : filtered
+        let stepDicts: [[String: Any]] = mathOnly.map { step in
             [
-                "index": step.index,
-                "title": step.title,
                 "expressionLatex": step.expressionLatex,
                 "expressionPlain": step.expressionPlain,
-                "explanation": step.explanation,
             ]
         }
-        let verifyText = result.verification.status == .skipped ? nil : result.verification.detail
         let dict: [String: Any] = [
             "theme": "dark",
             "steps": stepDicts,
             "answerLatex": result.finalAnswerLatex,
-            "verificationText": verifyText as Any,
             "warnings": result.warnings,
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: dict),

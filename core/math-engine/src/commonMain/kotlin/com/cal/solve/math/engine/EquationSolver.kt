@@ -42,6 +42,41 @@ object EquationSolver {
             )
         }
 
+        // Direct assignment form: `x = 5 * (5 + 5)` or `5 * (5 + 5) = x`
+        // Evaluates the constant side directly with full-expression PEMDAS steps prefixed with `x = ...`.
+        val directAssignment: Pair<String, Expr>? = when {
+            equation.left is Expr.Var && equation.right.freeVariables().isEmpty() ->
+                equation.left.name to equation.right
+            equation.right is Expr.Var && equation.left.freeVariables().isEmpty() ->
+                equation.right.name to equation.left
+            else -> null
+        }
+        if (directAssignment != null) {
+            val (vName, constSide) = directAssignment
+            val rhsResult = ArithmeticSolver.solve(constSide.toPlain(), constSide, preferences, mode, inputSource)
+            val prefixedSteps = rhsResult.steps.mapIndexed { pos, step ->
+                step.copy(
+                    index = pos + 1,
+                    expressionLatex = "$vName = ${step.expressionLatex}",
+                    expressionPlain = "$vName = ${step.expressionPlain}",
+                    explanation = "",
+                )
+            }
+            return SolveResult(
+                inputText = inputText,
+                canonicalLatex = equation.toLatex(),
+                problemKind = ProblemKind.LINEAR_EQUATION,
+                modeUsed = mode,
+                inputSource = inputSource,
+                finalAnswerPlain = "$vName = ${rhsResult.finalAnswerPlain}",
+                finalAnswerLatex = "$vName = ${rhsResult.finalAnswerLatex}",
+                decimalApprox = rhsResult.decimalApprox,
+                steps = prefixedSteps,
+                verification = rhsResult.verification,
+                requiresScientificToggle = true,
+            )
+        }
+
         val moved = Expr.Sub(equation.left, equation.right)
         val poly = ExpressionSimplifier.toPolynomial(moved, variable)
             ?: throw IllegalArgumentException("Equation '${equation.toPlain()}' is not a linear or quadratic polynomial in $variable.")

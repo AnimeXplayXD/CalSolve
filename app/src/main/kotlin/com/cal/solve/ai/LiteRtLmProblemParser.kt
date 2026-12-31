@@ -26,12 +26,13 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * On-device multimodal parser backed by **LiteRT-LM 0.16.1 + Gemma 4 E2B** (`Apache-2.0`).
+ * On-device multimodal parser backed by **LiteRT-LM 0.21.0 + Gemma 4 E2B** (`Apache-2.0`).
  *
  * Key engineering & privacy invariants:
  * - **Zero LLM arithmetic:** emits strictly [ProblemIR]; `:core:math-engine` solves deterministically.
- * - **Lazy RAM management (Android 17 safe):** initializes on demand, falls back GPU -> CPU if
- *   a driver fails, closes `Conversation` before `Engine`, and auto-unloads after 90 s idle.
+ * - **Lazy RAM management (Android 17 safe):** initializes on demand, falls back GPU -> CPU (wiping
+ *   runtime cache between attempts) -> CPU (no cache), closes `Conversation` before `Engine`, and
+ *   auto-unloads after 90 s idle.
  * - **Zero-retention audio:** wraps PCM -> WAV strictly in RAM and zeroes all arrays in `finally`.
  * - **Media order rule:** places `Content.ImageBytes` / `Content.AudioBytes` BEFORE `Content.Text`.
  */
@@ -125,34 +126,74 @@ class LiteRtLmProblemParser(
         engine?.let { return it }
         val modelFile = downloader.installedModelFile()
             ?: throw IllegalStateException("Offline AI model pack is not installed yet.")
-        val cachePath = downloader.cacheDirForRuntime().absolutePath
+        val cacheDir = downloader.cacheDirForRuntime()
+        val cachePath = cacheDir.absolutePath
 
-        // Try GPU vision first for speed; gracefully fall back to pure CPU if GPU driver rejects it.
-        val created = runCatching {
-            val cfg = EngineConfig(
+        val attempts: List<Pair<String, EngineConfig>> = listOf(
+            "CPU+GPU-Vision" to EngineConfig(
                 modelPath = modelFile.absolutePath,
                 backend = Backend.CPU(),
                 visionBackend = Backend.GPU(),
                 audioBackend = Backend.CPU(),
                 cacheDir = cachePath,
                 maxNumTokens = 2048,
-            )
-            Engine(cfg).also { it.initialize() }
-        }.getOrElse {
-            val cpuCfg = EngineConfig(
+            ),
+            "CPU+Cache" to EngineConfig(
                 modelPath = modelFile.absolutePath,
                 backend = Backend.CPU(),
                 visionBackend = Backend.CPU(),
                 audioBackend = Backend.CPU(),
                 cacheDir = cachePath,
                 maxNumTokens = 2048,
-            )
-            Engine(cpuCfg).also { it.initialize() }
+            ),
+            "CPU-NoCache" to EngineConfig(
+                modelPath = modelFile.absolutePath,
+                backend = Backend.CPU(),
+                visionBackend = Backend.CPU(),
+                audioBackend = Backend.CPU(),
+                cacheDir = null,
+                maxNumTokens = 2048,
+            ),
+        )
+
+        val failures = mutableListOf<String>()
+        var created: Engine? = null
+        for ((label, cfg) in attempts) {
+            if (failures.isNotEmpty()) {
+                // Wipe any partial/corrupt delegate cache left by the previous failed attempt.
+                runCatching {
+                    cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+                }
+            }
+            val attempt = runCatching {
+                Engine(cfg).also { it.initialize() }
+            }
+            if (attempt.isSuccess) {
+                created = attempt.getOrThrow()
+                break
+            } else {
+                val lines = attempt.exceptionOrNull()?.message
+                    ?.lineSequence()
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    ?.toList()
+                    .orEmpty()
+                val msg = when {
+                    lines.isEmpty() -> "unknown error"
+                    lines.size == 1 -> lines.first()
+                    else -> "${lines.first()} -> ${lines.last()}"
+                }
+                failures += "$label: $msg"
+            }
         }
 
-        engine = created
+        val ready = created ?: throw IllegalStateException(
+            "Could not initialize Gemma 4 E2B (${failures.joinToString(" | ")}). If you downloaded an older pack, delete and re-download it in Offline AI Pack.",
+        )
+
+        engine = ready
         _engineLoaded.value = true
-        return created
+        return ready
     }
 
     private fun scheduleIdleUnloadLocked() {

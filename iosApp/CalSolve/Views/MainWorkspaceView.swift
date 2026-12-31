@@ -196,20 +196,21 @@ struct MainWorkspaceView: View {
     private func stepCard(_ res: SolveResult) -> some View {
         StepSheetWebView(result: res)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(CalSolvePalette.elevatedSheet.opacity(0.75))
-            .overlay(RoundedRectangle(cornerRadius: 20).stroke(CalSolvePalette.hairline, lineWidth: 0.8))
-            .clipShape(RoundedRectangle(cornerRadius: 20))
+            .padding(.horizontal, 4)
     }
 
     private var readoutPanel: some View {
-        VStack(alignment: .trailing, spacing: 6) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                Text(vm.expression.isEmpty ? "0" : vm.expression)
-                    .font(.system(size: vm.expression.count > 18 ? 30 : 50, weight: .light))
-                    .foregroundColor(vm.expression.isEmpty ? CalSolvePalette.textSecondary.opacity(0.5) : CalSolvePalette.textPrimary)
-                    .lineLimit(1)
+        let showingInlineSteps = vm.stepByStepEnabled && vm.lastResult != nil
+        return VStack(alignment: .trailing, spacing: 6) {
+            if !showingInlineSteps {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(vm.expression.isEmpty ? "0" : vm.expression)
+                        .font(.system(size: vm.expression.count > 18 ? 30 : 50, weight: .light))
+                        .foregroundColor(vm.expression.isEmpty ? CalSolvePalette.textSecondary.opacity(0.5) : CalSolvePalette.textPrimary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .frame(maxWidth: .infinity, alignment: .trailing)
 
             HStack {
                 Button { vm.stepByStepEnabled.toggle() } label: {
@@ -226,7 +227,7 @@ struct MainWorkspaceView: View {
                 Spacer()
                 if let err = vm.errorMessage {
                     Text(err).font(.caption).foregroundColor(CalSolvePalette.danger).lineLimit(1)
-                } else if let prev = vm.previewResult {
+                } else if !showingInlineSteps, let prev = vm.previewResult {
                     Text("= \(prev)").font(.title3).foregroundColor(CalSolvePalette.textSecondary).lineLimit(1)
                 }
             }

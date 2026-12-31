@@ -21,6 +21,8 @@ import com.cal.solve.data.RoomCurrencyRateCache
 import com.cal.solve.data.RoomNotebookRepository
 import com.cal.solve.math.engine.CalSolveEngine
 import com.cal.solve.math.model.SolveResult
+import com.cal.solve.math.model.freeVariables
+import com.cal.solve.math.parser.MathParser
 import com.cal.solve.media.PrivateImageStore
 import com.cal.solve.ui.components.PendingProblemCapture
 import com.cal.solve.units.ConversionResult
@@ -186,6 +188,18 @@ class CalSolveViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun appendToken(token: String) {
+        if (token == "=") {
+            val current = _uiState.value.expression.trim()
+            if (current.isEmpty()) return
+            if (!current.contains("=") && !hasFreeVariable(current)) {
+                evaluate()
+                return
+            }
+            if (current.contains("=")) {
+                evaluate()
+                return
+            }
+        }
         _uiState.update { state ->
             val updated = state.expression + token
             state.copy(expression = updated, errorMessage = null)
@@ -227,7 +241,13 @@ class CalSolveViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun evaluate() {
-        val raw = _uiState.value.expression.trim()
+        val rawInput = _uiState.value.expression.trim()
+        if (rawInput.isEmpty()) return
+        val raw = if (rawInput.endsWith("=") && rawInput.count { it == '=' } == 1) {
+            rawInput.dropLast(1).trim()
+        } else {
+            rawInput
+        }
         if (raw.isEmpty()) return
         val prefs = preferences.value
         val mode = when (_uiState.value.keypadMode) {
@@ -236,7 +256,7 @@ class CalSolveViewModel(application: Application) : AndroidViewModel(application
             KeypadMode.CANVAS -> CalculatorMode.MATH_NOTES
         }
         val effectivePrefs = prefs.copy(
-            scientificEnabled = prefs.scientificEnabled || mode == CalculatorMode.SCIENTIFIC,
+            scientificEnabled = prefs.scientificEnabled || mode == CalculatorMode.SCIENTIFIC || raw.contains("="),
         )
         runCatching {
             engine.solve(raw, effectivePrefs, mode = mode, inputSource = InputSource.KEYPAD)
@@ -620,14 +640,17 @@ class CalSolveViewModel(application: Application) : AndroidViewModel(application
         val res = st.lastResult ?: return st.expression.ifBlank { "CalSolve workspace" }
         val prefs = preferences.value
         return buildString {
-            appendLine("Problem: ${res.inputText}")
-            appendLine("Answer: ${res.finalAnswerPlain}")
             if (prefs.stepByStepEnabled && res.steps.isNotEmpty()) {
-                appendLine()
-                appendLine("Step-by-step:")
-                res.steps.forEach { step ->
-                    appendLine("${step.index}. ${step.title}: ${step.expressionPlain}")
+                val mathOnly = res.steps.filter { it.category != com.cal.solve.math.model.StepCategory.VERIFY }
+                    .ifEmpty { res.steps }
+                mathOnly.forEach { step ->
+                    appendLine(step.expressionPlain)
                 }
+                if (mathOnly.last().expressionPlain.replace(" ", "") != res.finalAnswerPlain.replace(" ", "")) {
+                    appendLine(res.finalAnswerPlain)
+                }
+            } else {
+                appendLine("${res.inputText} = ${res.finalAnswerPlain}")
             }
         }.trim()
     }
@@ -635,16 +658,65 @@ class CalSolveViewModel(application: Application) : AndroidViewModel(application
     private fun recomputeLivePreview() {
         val raw = _uiState.value.expression.trim()
         if (raw.isEmpty()) {
-            _uiState.update { it.copy(previewResult = null) }
+            _uiState.update { it.copy(previewResult = null, lastResult = null, errorMessage = null) }
             return
         }
         val prefs = preferences.value
         val mode = if (_uiState.value.keypadMode == KeypadMode.SCIENTIFIC) CalculatorMode.SCIENTIFIC else CalculatorMode.SIMPLE
         val effectivePrefs = prefs.copy(scientificEnabled = prefs.scientificEnabled || mode == CalculatorMode.SCIENTIFIC)
+
+        if (raw.contains("=")) {
+            if (raw.count { it == '=' } != 1) {
+                _uiState.update { it.copy(previewResult = null, lastResult = null) }
+                return
+            }
+            val eqIdx = raw.indexOf('=')
+            val lhs = raw.substring(0, eqIdx).trim()
+            val rhs = raw.substring(eqIdx + 1).trim()
+            val candidate = when {
+                lhs.isNotEmpty() && rhs.isNotEmpty() -> raw
+                lhs.isNotEmpty() && rhs.isEmpty() && !hasFreeVariable(lhs) -> lhs
+                else -> {
+                    _uiState.update { it.copy(previewResult = null, lastResult = null, errorMessage = null) }
+                    return
+                }
+            }
+            val solved = runCatching {
+                engine.solve(candidate, effectivePrefs.copy(scientificEnabled = true), mode = CalculatorMode.SCIENTIFIC)
+            }.getOrNull()
+            _uiState.update {
+                it.copy(
+                    lastResult = solved,
+                    previewResult = solved?.finalAnswerPlain,
+                    errorMessage = null,
+                )
+            }
+            return
+        }
+
         val preview = runCatching {
             engine.solve(raw, effectivePrefs, mode = mode).finalAnswerPlain
         }.getOrNull()
-        _uiState.update { it.copy(previewResult = preview) }
+        _uiState.update { state ->
+            val staleSteps = state.lastResult != null && state.lastResult.inputText != raw
+            state.copy(
+                previewResult = preview,
+                lastResult = if (staleSteps) null else state.lastResult,
+            )
+        }
+    }
+
+    private fun hasFreeVariable(raw: String): Boolean {
+        val parsed = runCatching { MathParser.parse(raw) }.getOrNull()
+        if (parsed != null) return parsed.freeVariables().isNotEmpty()
+        val stripped = raw
+            .replace(Regex("""(?<=\d)[eE](?=[+-]?\d)"""), "")
+            .replace(
+                Regex("""(?i)\b(arcsin|arccos|arctan|integrate|log10|asin|acos|atan|sqrt|cbrt|diff|sin|cos|tan|sec|csc|cot|abs|exp|int|log|ln|pi|of|e)\b"""),
+                "",
+            )
+            .replace(Regex("""(?i)(arcsin|arccos|arctan|integrate|log10|asin|acos|atan|sqrt|cbrt|diff|sin|cos|tan|sec|csc|cot|abs|exp|int|log|ln|pi)"""), "")
+        return stripped.any { it.isLetter() }
     }
 
     private fun saveEntryAsync(result: SolveResult, privateImageBytes: ByteArray? = null) {

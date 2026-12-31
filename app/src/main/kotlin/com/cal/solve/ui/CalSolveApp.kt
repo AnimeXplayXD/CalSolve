@@ -83,9 +83,9 @@ fun CalSolveApp(
 
     ModalNavigationDrawer(
         drawerState = drawerState,
-        // Disable full-screen drawer drag inside Canvas mode so freehand drawing never conflicts;
-        // CanvasScreen provides a dedicated 20dp left-edge bezel swipe strip instead.
-        gesturesEnabled = state.keypadMode != KeypadMode.CANVAS || drawerState.isOpen,
+        // Sliding gesture to OPEN the sidebar is completely disabled so scrolling/drawing never triggers it.
+        // Only tapping the top-left menu button opens the drawer (swipe/scrim can still close once open).
+        gesturesEnabled = drawerState.isOpen,
         drawerContent = {
             HistorySidebar(
                 entries = history,
@@ -119,7 +119,6 @@ fun CalSolveApp(
                             onSelectTool = vm::selectInkTool,
                             onSelectColor = vm::selectInkColor,
                             onSelectSize = vm::selectStrokeSize,
-                            onLeftEdgeSwipe = openHistory,
                             onRegisterExportBitmap = { canvasExportProvider = it },
                             onSolveInk = { bmp ->
                                 brushPickerVisible = false

@@ -30,24 +30,33 @@ object ArithmeticSolver {
     ): SolveResult {
         val steps = mutableListOf<SolutionStep>()
         var idx = 1
-        steps += SolutionStep(
-            index = idx++,
-            title = "Start with the expression",
-            expressionLatex = expr.toLatex(),
-            expressionPlain = expr.toPlain(),
-            explanation = "Evaluate following standard order of operations (Parentheses, Exponents, Multiplication/Division, Addition/Subtraction).",
-            category = StepCategory.SETUP,
-        )
-
-        // Try exact rational reduction step by step first.
-        val exactAttempt = runCatching { evaluateExactWithTrace(expr, steps) { idx++ } }
+        // Try exact rational full-expression PEMDAS reduction step by step first.
+        val exactAttempt = runCatching { reduceExactTrace(expr) }
         if (exactAttempt.isSuccess) {
-            val exactVal = exactAttempt.getOrThrow()
+            val (exactVal, traceExprs) = exactAttempt.getOrThrow()
             val dec = exactVal.toDecimalString(preferences.decimalPlaces)
             val useExact = preferences.preferExactFractions && !exactVal.isInteger && !exactVal.isTerminatingDecimal()
             val headlinePlain = if (useExact) exactVal.toPlainString(true) else dec
             val headlineLatex = if (useExact) exactVal.toLatex(true) else dec
             val decimalApprox = if (useExact) dec else null
+
+            var lastPlain: String? = null
+            traceExprs.forEachIndexed { pos, node ->
+                val isLast = pos == traceExprs.lastIndex
+                val plain = if (isLast) headlinePlain else node.toPlain()
+                val latex = if (isLast) headlineLatex else node.toLatex()
+                if (plain != lastPlain) {
+                    steps += SolutionStep(
+                        index = idx++,
+                        title = if (pos == 0) "Start with the expression" else if (isLast) "Final value" else "Simplify step",
+                        expressionLatex = latex,
+                        expressionPlain = plain,
+                        explanation = "",
+                        category = if (pos == 0) StepCategory.SETUP else StepCategory.ARITHMETIC,
+                    )
+                    lastPlain = plain
+                }
+            }
 
             return SolveResult(
                 inputText = inputText,
@@ -72,14 +81,22 @@ object ArithmeticSolver {
         if (cause is ArithmeticException) throw cause
 
         // Fallback to high-precision double evaluation for irrational functions (sin, cos, ln, sqrt(2), pi, e).
+        steps += SolutionStep(
+            index = idx++,
+            title = "Start with the expression",
+            expressionLatex = expr.toLatex(),
+            expressionPlain = expr.toPlain(),
+            explanation = "",
+            category = StepCategory.SETUP,
+        )
         val simplified = ExpressionSimplifier.simplify(expr)
-        if (simplified != expr) {
+        if (simplified != expr && simplified.toPlain() != expr.toPlain()) {
             steps += SolutionStep(
                 index = idx++,
                 title = "Simplify algebraically",
                 expressionLatex = simplified.toLatex(),
                 expressionPlain = simplified.toPlain(),
-                explanation = "Combine exact constants and remove trivial operations before numeric evaluation.",
+                explanation = "",
                 category = StepCategory.SIMPLIFY,
             )
         }
@@ -95,9 +112,9 @@ object ArithmeticSolver {
         steps += SolutionStep(
             index = idx,
             title = "Evaluate numerically",
-            expressionLatex = "${simplified.toLatex()} \\approx $formatted",
-            expressionPlain = "${simplified.toPlain()} ≈ $formatted",
-            explanation = "Compute value to ${preferences.decimalPlaces} decimal places$angleNote.",
+            expressionLatex = formatted,
+            expressionPlain = formatted,
+            explanation = "",
             category = StepCategory.ARITHMETIC,
         )
 
@@ -122,146 +139,89 @@ object ArithmeticSolver {
 
     private class NonRationalSignal : RuntimeException()
 
-    private fun evaluateExactWithTrace(
-        expr: Expr,
-        steps: MutableList<SolutionStep>,
-        nextIndex: () -> Int,
-    ): Rational = when (expr) {
-        is Expr.Num -> expr.value
+    /**
+     * Repeatedly reduces the leftmost innermost exact rational sub-expression, preserving the
+     * full surrounding expression at every step (e.g. `5 * (5 + 5)` -> `5 * 10` -> `50`).
+     */
+    private fun reduceExactTrace(initial: Expr): Pair<Rational, List<Expr>> {
+        // Validate the entire AST is exact-rational-reducible before building steps.
+        val trace = mutableListOf<Expr>()
+        var current = initial
+        trace += current
+        var guard = 0
+        while (current !is Expr.Num) {
+            if (++guard > 128) throw NonRationalSignal()
+            val next = reduceOnce(current) ?: throw NonRationalSignal()
+            current = next
+            trace += current
+        }
+        return current.value to trace
+    }
+
+    private fun reduceOnce(expr: Expr): Expr? = when (expr) {
+        is Expr.Num -> null
         is Expr.Const, is Expr.Var, is Expr.Func, is Expr.Equation, is Expr.DerivativeExpr, is Expr.IntegralExpr ->
             throw NonRationalSignal()
         is Expr.Neg -> {
-            val v = evaluateExactWithTrace(expr.operand, steps, nextIndex)
-            val res = -v
-            if (expr.operand !is Expr.Num) {
-                steps += SolutionStep(
-                    index = nextIndex(),
-                    title = "Apply negation",
-                    expressionLatex = "-\\left(${v.toLatex()}\\right) = ${res.toLatex()}",
-                    expressionPlain = "-($v) = $res",
-                    explanation = "Flip the sign of the sub-expression.",
-                    category = StepCategory.ARITHMETIC,
-                )
+            if (expr.operand is Expr.Num) {
+                Expr.Num(-expr.operand.value)
+            } else {
+                reduceOnce(expr.operand)?.let { Expr.Neg(it) }
             }
-            res
         }
         is Expr.Percent -> {
-            val v = evaluateExactWithTrace(expr.arg, steps, nextIndex)
-            val res = v / Rational.of(100)
-            steps += SolutionStep(
-                index = nextIndex(),
-                title = "Convert percent to fraction/decimal",
-                expressionLatex = "${v.toLatex()}\\% = \\frac{${v.toLatex()}}{100} = ${res.toLatex()}",
-                expressionPlain = "$v% = $v / 100 = $res",
-                explanation = "Divide percentage value by 100.",
-                category = StepCategory.REWRITE,
-            )
-            res
+            if (expr.arg is Expr.Num) {
+                Expr.Num(expr.arg.value / Rational.of(100))
+            } else {
+                reduceOnce(expr.arg)?.let { Expr.Percent(it) }
+            }
         }
-        is Expr.PercentOf -> {
-            val p = evaluateExactWithTrace(expr.percent, steps, nextIndex)
-            val b = evaluateExactWithTrace(expr.base, steps, nextIndex)
-            val frac = p / Rational.of(100)
-            val res = frac * b
-            steps += SolutionStep(
-                index = nextIndex(),
-                title = "Compute percentage of base",
-                expressionLatex = "\\frac{${p.toLatex()}}{100} \\cdot ${b.toLatex()} = ${res.toLatex()}",
-                expressionPlain = "($p / 100) * $b = $res",
-                explanation = "Convert $p% to ${frac.toDecimalString(6)} and multiply by $b.",
-                category = StepCategory.ARITHMETIC,
-            )
-            res
+        is Expr.PercentOf -> when {
+            expr.percent !is Expr.Num -> reduceOnce(expr.percent)?.let { Expr.PercentOf(it, expr.base) }
+            expr.base !is Expr.Num -> reduceOnce(expr.base)?.let { Expr.PercentOf(expr.percent, it) }
+            else -> Expr.Num((expr.percent.value / Rational.of(100)) * expr.base.value)
         }
         is Expr.Factorial -> {
-            val v = evaluateExactWithTrace(expr.arg, steps, nextIndex)
-            if (!v.isInteger || v.isNegative || v.numerator > BigInteger.fromLong(30L)) {
-                throw NonRationalSignal()
+            if (expr.arg !is Expr.Num) {
+                reduceOnce(expr.arg)?.let { Expr.Factorial(it) }
+            } else {
+                val v = expr.arg.value
+                if (!v.isInteger || v.isNegative || v.numerator > BigInteger.fromLong(30L)) {
+                    throw NonRationalSignal()
+                }
+                ExpressionSimplifier.simplify(Expr.Factorial(Expr.Num(v))) as Expr.Num
             }
-            val n = v.numerator.intValue(exactRequired = false)
-            val simplified = ExpressionSimplifier.simplify(Expr.Factorial(Expr.Num(v))) as Expr.Num
-            steps += SolutionStep(
-                index = nextIndex(),
-                title = "Evaluate factorial",
-                expressionLatex = "$n! = ${simplified.value.toLatex()}",
-                expressionPlain = "$n! = ${simplified.value}",
-                explanation = "Multiply consecutive positive integers from 1 to $n.",
-                category = StepCategory.ARITHMETIC,
-            )
-            simplified.value
         }
-        is Expr.Pow -> {
-            val b = evaluateExactWithTrace(expr.base, steps, nextIndex)
-            val e = evaluateExactWithTrace(expr.exponent, steps, nextIndex)
-            if (!e.isInteger || e.numerator.abs() > BigInteger.fromLong(30L)) {
-                throw NonRationalSignal()
+        is Expr.Pow -> when {
+            expr.base !is Expr.Num -> reduceOnce(expr.base)?.let { Expr.Pow(it, expr.exponent) }
+            expr.exponent !is Expr.Num -> reduceOnce(expr.exponent)?.let { Expr.Pow(expr.base, it) }
+            else -> {
+                val e = expr.exponent.value
+                if (!e.isInteger || e.numerator.abs() > BigInteger.fromLong(30L)) {
+                    throw NonRationalSignal()
+                }
+                Expr.Num(expr.base.value.pow(e.numerator.intValue(exactRequired = false)))
             }
-            val res = b.pow(e.numerator.intValue(exactRequired = false))
-            steps += SolutionStep(
-                index = nextIndex(),
-                title = "Evaluate exponent",
-                expressionLatex = "${Expr.Pow(Expr.Num(b), Expr.Num(e)).toLatex()} = ${res.toLatex()}",
-                expressionPlain = "$b^$e = $res",
-                explanation = "Raise $b to the power $e.",
-                category = StepCategory.ARITHMETIC,
-            )
-            res
         }
-        is Expr.Mul -> {
-            val l = evaluateExactWithTrace(expr.left, steps, nextIndex)
-            val r = evaluateExactWithTrace(expr.right, steps, nextIndex)
-            val res = l * r
-            steps += SolutionStep(
-                index = nextIndex(),
-                title = "Multiply",
-                expressionLatex = "${l.toLatex()} \\cdot ${r.toLatex()} = ${res.toLatex()}",
-                expressionPlain = "$l * $r = $res",
-                explanation = "Compute product of $l and $r.",
-                category = StepCategory.ARITHMETIC,
-            )
-            res
+        is Expr.Mul -> when {
+            expr.left !is Expr.Num -> reduceOnce(expr.left)?.let { Expr.Mul(it, expr.right) }
+            expr.right !is Expr.Num -> reduceOnce(expr.right)?.let { Expr.Mul(expr.left, it) }
+            else -> Expr.Num(expr.left.value * expr.right.value)
         }
-        is Expr.Div -> {
-            val l = evaluateExactWithTrace(expr.left, steps, nextIndex)
-            val r = evaluateExactWithTrace(expr.right, steps, nextIndex)
-            val res = l / r
-            steps += SolutionStep(
-                index = nextIndex(),
-                title = "Divide",
-                expressionLatex = "\\frac{${l.toLatex()}}{${r.toLatex()}} = ${res.toLatex()}",
-                expressionPlain = "$l / $r = $res",
-                explanation = "Divide $l by $r and reduce fraction to lowest terms.",
-                category = StepCategory.ARITHMETIC,
-            )
-            res
+        is Expr.Div -> when {
+            expr.left !is Expr.Num -> reduceOnce(expr.left)?.let { Expr.Div(it, expr.right) }
+            expr.right !is Expr.Num -> reduceOnce(expr.right)?.let { Expr.Div(expr.left, it) }
+            else -> Expr.Num(expr.left.value / expr.right.value)
         }
-        is Expr.Add -> {
-            val l = evaluateExactWithTrace(expr.left, steps, nextIndex)
-            val r = evaluateExactWithTrace(expr.right, steps, nextIndex)
-            val res = l + r
-            steps += SolutionStep(
-                index = nextIndex(),
-                title = "Add",
-                expressionLatex = "${l.toLatex()} + ${r.toLatex()} = ${res.toLatex()}",
-                expressionPlain = "$l + $r = $res",
-                explanation = "Sum $l and $r.",
-                category = StepCategory.ARITHMETIC,
-            )
-            res
+        is Expr.Add -> when {
+            expr.left !is Expr.Num -> reduceOnce(expr.left)?.let { Expr.Add(it, expr.right) }
+            expr.right !is Expr.Num -> reduceOnce(expr.right)?.let { Expr.Add(expr.left, it) }
+            else -> Expr.Num(expr.left.value + expr.right.value)
         }
-        is Expr.Sub -> {
-            val l = evaluateExactWithTrace(expr.left, steps, nextIndex)
-            val r = evaluateExactWithTrace(expr.right, steps, nextIndex)
-            val res = l - r
-            steps += SolutionStep(
-                index = nextIndex(),
-                title = "Subtract",
-                expressionLatex = "${l.toLatex()} - ${r.toLatex()} = ${res.toLatex()}",
-                expressionPlain = "$l - $r = $res",
-                explanation = "Subtract $r from $l.",
-                category = StepCategory.ARITHMETIC,
-            )
-            res
+        is Expr.Sub -> when {
+            expr.left !is Expr.Num -> reduceOnce(expr.left)?.let { Expr.Sub(it, expr.right) }
+            expr.right !is Expr.Num -> reduceOnce(expr.right)?.let { Expr.Sub(expr.left, it) }
+            else -> Expr.Num(expr.left.value - expr.right.value)
         }
     }
 

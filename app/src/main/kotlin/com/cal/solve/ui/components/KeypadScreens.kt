@@ -67,7 +67,6 @@ fun KeypadCalculatorContent(
     onToggleSecondFn: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val palette = LocalCalSolvePalette.current
     val showSteps = preferences.stepByStepEnabled && state.lastResult != null
 
     BoxWithConstraints(
@@ -100,21 +99,13 @@ fun KeypadCalculatorContent(
                 ) {
                     if (showSteps) {
                         state.lastResult?.let { result ->
-                            Box(
+                            StepSheetRenderer(
+                                result = result,
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxWidth()
-                                    .padding(vertical = 6.dp)
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(palette.elevatedSheet.copy(alpha = 0.72f))
-                                    .border(0.8.dp, palette.hairline, RoundedCornerShape(20.dp))
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                            ) {
-                                StepSheetRenderer(
-                                    result = result,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            }
+                                    .padding(horizontal = 4.dp),
+                            )
                         }
                     } else {
                         Spacer(Modifier.weight(1f))
@@ -123,6 +114,7 @@ fun KeypadCalculatorContent(
                     ReadoutPanel(
                         state = state,
                         preferences = preferences,
+                        showingInlineSteps = showSteps,
                         onToggleStepByStep = onToggleStepByStep,
                     )
                 }
@@ -155,28 +147,20 @@ fun KeypadCalculatorContent(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.Bottom,
             ) {
-                // Expandable one-go Step-by-Step KaTeX Sheet when toggled ON
+                // Inline expanding bare math steps directly inside the readout area (no card box)
                 AnimatedVisibility(
                     visible = showSteps,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically(),
+                    enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
+                    exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom),
                     modifier = Modifier.weight(1f, fill = showSteps),
                 ) {
                     state.lastResult?.let { result ->
-                        Box(
+                        StepSheetRenderer(
+                            result = result,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 6.dp)
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(palette.elevatedSheet.copy(alpha = 0.72f))
-                                .border(0.8.dp, palette.hairline, RoundedCornerShape(20.dp))
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                        ) {
-                            StepSheetRenderer(
-                                result = result,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
+                                .fillMaxSize()
+                                .padding(horizontal = 4.dp),
+                        )
                     }
                 }
 
@@ -187,6 +171,7 @@ fun KeypadCalculatorContent(
                 ReadoutPanel(
                     state = state,
                     preferences = preferences,
+                    showingInlineSteps = showSteps,
                     onToggleStepByStep = onToggleStepByStep,
                 )
 
@@ -217,6 +202,7 @@ fun KeypadCalculatorContent(
 private fun ReadoutPanel(
     state: CalSolveUiState,
     preferences: TogglePreferences,
+    showingInlineSteps: Boolean,
     onToggleStepByStep: () -> Unit,
 ) {
     val palette = LocalCalSolvePalette.current
@@ -226,21 +212,22 @@ private fun ReadoutPanel(
             .padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.End,
     ) {
-        val exprScroll = rememberScrollState()
-        Text(
-            text = state.expression.ifEmpty { "0" },
-            color = if (state.expression.isEmpty()) palette.textSecondary.copy(alpha = 0.45f) else palette.textPrimary,
-            fontSize = when {
-                state.expression.length > 22 -> 28.sp
-                state.expression.length > 14 -> 38.sp
-                else -> 54.sp
-            },
-            fontWeight = FontWeight.Light,
-            maxLines = 1,
-            modifier = Modifier.horizontalScroll(exprScroll),
-        )
-
-        Spacer(Modifier.height(4.dp))
+        if (!showingInlineSteps) {
+            val exprScroll = rememberScrollState()
+            Text(
+                text = state.expression.ifEmpty { "0" },
+                color = if (state.expression.isEmpty()) palette.textSecondary.copy(alpha = 0.45f) else palette.textPrimary,
+                fontSize = when {
+                    state.expression.length > 22 -> 28.sp
+                    state.expression.length > 14 -> 38.sp
+                    else -> 54.sp
+                },
+                fontWeight = FontWeight.Light,
+                maxLines = 1,
+                modifier = Modifier.horizontalScroll(exprScroll),
+            )
+            Spacer(Modifier.height(4.dp))
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -276,7 +263,7 @@ private fun ReadoutPanel(
                 )
             }
 
-            // Live preview answer or concise error
+            // Live preview answer or concise error (answer hidden when already displayed as last bare step line)
             when {
                 state.errorMessage != null -> Text(
                     text = state.errorMessage,
@@ -286,7 +273,7 @@ private fun ReadoutPanel(
                     textAlign = TextAlign.End,
                     modifier = Modifier.weight(1f).padding(start = 8.dp),
                 )
-                state.previewResult != null -> Text(
+                !showingInlineSteps && state.previewResult != null -> Text(
                     text = "= ${state.previewResult}",
                     color = palette.textSecondary,
                     fontSize = 24.sp,

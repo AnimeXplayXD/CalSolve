@@ -309,6 +309,7 @@ fun Expr.toLatex(): String = when (this) {
             left is Expr.Num && right is Expr.Pow && right.base is Expr.Var -> "$l$r"
             left is Expr.Num && right is Expr.Pow && right.base is Expr.Const -> "$l$r"
             left is Expr.Var && right is Expr.Func -> "$l $r"
+            freeVariables().isEmpty() -> "$l \\times $r"
             else -> "$l \\cdot $r"
         }
     }

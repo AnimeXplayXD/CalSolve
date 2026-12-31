@@ -127,6 +127,18 @@ final class CalSolveViewModel: ObservableObject {
     }
 
     func appendToken(_ token: String) {
+        if token == "=" {
+            let current = expression.trimmingCharacters(in: .whitespaces)
+            guard !current.isEmpty else { return }
+            if !current.contains("=") && !hasFreeVariable(current) {
+                evaluate()
+                return
+            }
+            if current.contains("=") {
+                evaluate()
+                return
+            }
+        }
         expression += token
         errorMessage = nil
         recomputePreview()
@@ -161,11 +173,16 @@ final class CalSolveViewModel: ObservableObject {
     }
 
     func evaluate() {
-        let raw = expression.trimmingCharacters(in: .whitespaces)
+        let rawInput = expression.trimmingCharacters(in: .whitespaces)
+        guard !rawInput.isEmpty else { return }
+        let eqCount = rawInput.filter { $0 == "=" }.count
+        let raw = (rawInput.hasSuffix("=") && eqCount == 1)
+            ? String(rawInput.dropLast()).trimmingCharacters(in: .whitespaces)
+            : rawInput
         guard !raw.isEmpty else { return }
         let mode: CalculatorMode = keypadMode == .scientific ? .scientific : .simple
         let prefs = TogglePreferences(
-            scientificEnabled: keypadMode == .scientific,
+            scientificEnabled: keypadMode == .scientific || raw.contains("="),
             converterEnabled: false,
             mathNotesEnabled: true,
             stepByStepEnabled: stepByStepEnabled,
@@ -195,11 +212,70 @@ final class CalSolveViewModel: ObservableObject {
         let raw = expression.trimmingCharacters(in: .whitespaces)
         guard !raw.isEmpty else {
             previewResult = nil
+            lastResult = nil
+            errorMessage = nil
             return
         }
         let mode: CalculatorMode = keypadMode == .scientific ? .scientific : .simple
+        if raw.contains("=") {
+            let eqCount = raw.filter { $0 == "=" }.count
+            guard eqCount == 1, let eqRange = raw.range(of: "=") else {
+                previewResult = nil
+                lastResult = nil
+                return
+            }
+            let lhs = String(raw[..<eqRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+            let rhs = String(raw[eqRange.upperBound...]).trimmingCharacters(in: .whitespaces)
+            let candidate: String
+            if !lhs.isEmpty && !rhs.isEmpty {
+                candidate = raw
+            } else if !lhs.isEmpty && rhs.isEmpty && !hasFreeVariable(lhs) {
+                candidate = lhs
+            } else {
+                previewResult = nil
+                lastResult = nil
+                errorMessage = nil
+                return
+            }
+            let eqPrefs = TogglePreferences(
+                scientificEnabled: true,
+                converterEnabled: false,
+                mathNotesEnabled: true,
+                stepByStepEnabled: stepByStepEnabled,
+                angleMode: angleModeDeg ? .deg : .rad,
+                preferExactFractions: preferExactFractions,
+                decimalPlaces: 6
+            )
+            let outcome = bridge.solveExpression(input: candidate, preferences: eqPrefs, mode: .scientific, inputSource: .keypad)
+            lastResult = outcome.result
+            previewResult = outcome.result?.finalAnswerPlain
+            errorMessage = nil
+            return
+        }
         let outcome = bridge.solveExpression(input: raw, preferences: currentPreferences, mode: mode, inputSource: .keypad)
         previewResult = outcome.result?.finalAnswerPlain
+        if let prev = lastResult, prev.inputText != raw {
+            lastResult = nil
+        }
+    }
+
+    private func hasFreeVariable(_ raw: String) -> Bool {
+        var stripped = raw
+        if let sciRegex = try? NSRegularExpression(pattern: "(?<=\\d)[eE](?=[+-]?\\d)") {
+            let range = NSRange(stripped.startIndex..., in: stripped)
+            stripped = sciRegex.stringByReplacingMatches(in: stripped, range: range, withTemplate: "")
+        }
+        let patterns = [
+            "(?i)\\b(arcsin|arccos|arctan|integrate|log10|asin|acos|atan|sqrt|cbrt|diff|sin|cos|tan|sec|csc|cot|abs|exp|int|log|ln|pi|of|e)\\b",
+            "(?i)(arcsin|arccos|arctan|integrate|log10|asin|acos|atan|sqrt|cbrt|diff|sin|cos|tan|sec|csc|cot|abs|exp|int|log|ln|pi)",
+        ]
+        for pattern in patterns {
+            if let rx = try? NSRegularExpression(pattern: pattern) {
+                let range = NSRange(stripped.startIndex..., in: stripped)
+                stripped = rx.stringByReplacingMatches(in: stripped, range: range, withTemplate: "")
+            }
+        }
+        return stripped.unicodeScalars.contains { CharacterSet.letters.contains($0) }
     }
 
     // MARK: - Converter
@@ -372,15 +448,17 @@ final class CalSolveViewModel: ObservableObject {
         guard let res = lastResult else {
             return expression.isEmpty ? "CalSolve workspace" : expression
         }
-        var lines = ["Problem: \(res.inputText)", "Answer: \(res.finalAnswerPlain)"]
         if stepByStepEnabled && !res.steps.isEmpty {
-            lines.append("")
-            lines.append("Step-by-step:")
-            for step in res.steps {
-                lines.append("\(step.index). \(step.title): \(step.expressionPlain)")
+            let filtered = res.steps.filter { $0.category != .verify }
+            let mathOnly = filtered.isEmpty ? res.steps : filtered
+            var lines = mathOnly.map { $0.expressionPlain }
+            if let last = lines.last,
+               last.replacingOccurrences(of: " ", with: "") != res.finalAnswerPlain.replacingOccurrences(of: " ", with: "") {
+                lines.append(res.finalAnswerPlain)
             }
+            return lines.joined(separator: "\n")
         }
-        return lines.joined(separator: "\n")
+        return "\(res.inputText) = \(res.finalAnswerPlain)"
     }
 
     private func saveHistoryEntry(input: String, answer: String, mode: String, image: UIImage?) {

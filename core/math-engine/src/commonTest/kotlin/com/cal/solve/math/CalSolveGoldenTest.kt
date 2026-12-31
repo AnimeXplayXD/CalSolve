@@ -38,7 +38,31 @@ class CalSolveGoldenTest {
 
         val pemdas = engine.solve("2 + 3 * (4 + 1)", TogglePreferences())
         assertEquals("17", pemdas.finalAnswerPlain)
-        assertTrue(pemdas.steps.size >= 3)
+        assertEquals(
+            listOf("2 + 3 * (4 + 1)", "2 + 3 * 5", "2 + 15", "17"),
+            pemdas.steps.map { it.expressionPlain },
+        )
+
+        val parenMul = engine.solve("5 * (5 + 5)", TogglePreferences())
+        assertEquals("50", parenMul.finalAnswerPlain)
+        assertEquals(
+            listOf("5 * (5 + 5)", "5 * 10", "50"),
+            parenMul.steps.map { it.expressionPlain },
+        )
+
+        val directAssign = engine.solve("x = 5 * (5 + 5)", scientificPrefs)
+        assertEquals("x = 50", directAssign.finalAnswerPlain)
+        assertEquals(
+            listOf("x = 5 * (5 + 5)", "x = 5 * 10", "x = 50"),
+            directAssign.steps.map { it.expressionPlain },
+        )
+
+        val revAssign = engine.solve("5 * (5 + 5) = y", scientificPrefs)
+        assertEquals("y = 50", revAssign.finalAnswerPlain)
+        assertEquals(
+            listOf("y = 5 * (5 + 5)", "y = 5 * 10", "y = 50"),
+            revAssign.steps.map { it.expressionPlain },
+        )
     }
 
     @Test

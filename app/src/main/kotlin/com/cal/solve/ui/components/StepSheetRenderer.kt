@@ -19,19 +19,20 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
 import com.cal.solve.math.model.SolveResult
+import com.cal.solve.math.model.StepCategory
 import com.cal.solve.ui.theme.LocalCalSolvePalette
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Single hardened offline KaTeX WebView displaying the entire one-go step-by-step derivation sheet.
+ * Single hardened offline KaTeX WebView displaying inline bare step-by-step math lines.
  *
  * Security & performance guarantees:
  * - Zero internet access (`blockNetworkLoads = true`, `allowFileAccess = false`, `allowContentAccess = false`).
  * - Loads strictly bundled assets via `WebViewAssetLoader` from `assets/katex/`.
  * - One pooled WebView renders ALL steps simultaneously (never one WebView per step row).
  */
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
 fun StepSheetRenderer(
     result: SolveResult,
@@ -48,21 +49,18 @@ fun StepSheetRenderer(
     }
 
     val payloadJson = remember(result, palette.isDark) {
+        val mathOnlySteps = result.steps.filter { it.category != StepCategory.VERIFY }.ifEmpty { result.steps }
         JSONObject().apply {
             put("theme", if (palette.isDark) "dark" else "light")
             put("answerLatex", result.finalAnswerLatex)
-            put("verificationText", "${result.verification.status.name.lowercase().replace('_', ' ')}: ${result.verification.detail}")
             put(
                 "steps",
                 JSONArray().apply {
-                    result.steps.forEach { step ->
+                    mathOnlySteps.forEach { step ->
                         put(
                             JSONObject().apply {
-                                put("index", step.index)
-                                put("title", step.title)
                                 put("expressionLatex", step.expressionLatex)
                                 put("expressionPlain", step.expressionPlain)
-                                put("explanation", step.explanation)
                             },
                         )
                     }
@@ -80,7 +78,12 @@ fun StepSheetRenderer(
     val webView = remember(context) {
         WebView(context).apply {
             setBackgroundColor(AndroidColor.TRANSPARENT)
-            isVerticalScrollBarEnabled = true
+            isVerticalScrollBarEnabled = false
+            overScrollMode = WebView.OVER_SCROLL_NEVER
+            setOnTouchListener { v, _ ->
+                v.parent?.requestDisallowInterceptTouchEvent(true)
+                false
+            }
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = false
