@@ -35,7 +35,7 @@ jobs:
           cp -R core/shared/build/XCFrameworks/release/CalSolveCore.xcframework iosApp/Frameworks/
           cd iosApp && xcodegen generate
 
-      - name: Build CalSolve for iOS Simulator (unsigned)
+      - name: Build CalSolve for iOS Simulator (unsigned, arm64)
         run: |
           xcodebuild \
             -project iosApp/CalSolve.xcodeproj \
@@ -43,5 +43,7 @@ jobs:
             -configuration Debug \
             -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
             CODE_SIGNING_ALLOWED=NO \
             build

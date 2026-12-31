@@ -1,4 +1,4 @@
-name: Release Slim arm64-v8a APK
+name: Release Public Builds (Android + iOS)
 
 on:
   push:
@@ -9,7 +9,8 @@ permissions:
   contents: write
 
 jobs:
-  release-apk:
+  build-android:
+    name: Build Signed Android arm64-v8a APK
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -30,7 +31,7 @@ jobs:
             "platforms;android-37.0" \
             "build-tools;37.0.0"
 
-      - name: Decode release keystore (optional secrets)
+      - name: Decode release keystore from GitHub Actions Secrets
         id: keystore
         env:
           KEYSTORE_B64: ${{ secrets.CALSOLVE_KEYSTORE_BASE64 }}
@@ -43,7 +44,7 @@ jobs:
             echo "signed=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Test and assemble release APK
+      - name: Run unit tests & assemble release APK
         env:
           CALSOLVE_KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
           CALSOLVE_KEYSTORE_PASSWORD: ${{ secrets.CALSOLVE_KEYSTORE_PASSWORD }}
@@ -58,8 +59,7 @@ jobs:
             :app:assembleRelease \
             --no-daemon --console=plain
 
-      - name: Verify 16 KB alignment & package checksums
-        id: package
+      - name: Verify 16 KB alignment & checksums
         run: |
           chmod +x scripts/check_16kb_alignment.sh
           TAG="${GITHUB_REF_NAME:-manual}"
@@ -69,23 +69,119 @@ jobs:
           else
             OUT="CalSolve-${TAG}-arm64-v8a-unsigned.apk"
           fi
-          cp "$SRC" "$OUT"
-          ./scripts/check_16kb_alignment.sh "$OUT"
-          "${ANDROID_HOME}/build-tools/37.0.0/zipalign" -c -P 16 4 "$OUT"
-          sha256sum "$OUT" > "${OUT}.sha256"
-          echo "apk=$OUT" >> "$GITHUB_OUTPUT"
-          echo "sha=${OUT}.sha256" >> "$GITHUB_OUTPUT"
-          ls -lh "$OUT" "${OUT}.sha256"
+          mkdir -p release-assets/android
+          cp "$SRC" "release-assets/android/$OUT"
+          ./scripts/check_16kb_alignment.sh "release-assets/android/$OUT"
+          "${ANDROID_HOME}/build-tools/37.0.0/zipalign" -c -P 16 4 "release-assets/android/$OUT"
+          (cd release-assets/android && sha256sum "$OUT" > "${OUT}.sha256")
+          ls -lh release-assets/android
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Upload Android release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: release-assets/android/*
+
+  build-ios:
+    name: Build Unsigned iOS IPA & KMP XCFramework
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run KMP iOS tests & assemble CalSolveCore.xcframework
+        run: |
+          ./gradlew \
+            :core:contracts:iosSimulatorArm64Test \
+            :core:math-engine:iosSimulatorArm64Test \
+            :core:units-currency:iosSimulatorArm64Test \
+            :core:shared:assembleCalSolveCoreReleaseXCFramework \
+            --no-daemon --console=plain
+
+      - name: Generate Xcode project & build unsigned device arm64 IPA
+        run: |
+          brew install xcodegen
+          mkdir -p iosApp/Frameworks release-assets/ios
+          cp -R core/shared/build/XCFrameworks/release/CalSolveCore.xcframework iosApp/Frameworks/
+          (cd iosApp && xcodegen generate)
+          xcodebuild \
+            -project iosApp/CalSolve.xcodeproj \
+            -scheme CalSolve \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath iosApp/DerivedData \
+            ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+          TAG="${GITHUB_REF_NAME:-manual}"
+          APP_PATH="iosApp/DerivedData/Build/Products/Release-iphoneos/CalSolve.app"
+          test -d "$APP_PATH"
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$APP_PATH" "$RUNNER_TEMP/ipa/Payload/CalSolve.app"
+          IPA_NAME="CalSolve-${TAG}-ios-unsigned.ipa"
+          XCF_ZIP="CalSolveCore-${TAG}.xcframework.zip"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry "$GITHUB_WORKSPACE/release-assets/ios/$IPA_NAME" Payload)
+          (cd core/shared/build/XCFrameworks/release && zip -qry "$GITHUB_WORKSPACE/release-assets/ios/$XCF_ZIP" CalSolveCore.xcframework)
+          (cd release-assets/ios && sha256sum "$IPA_NAME" > "${IPA_NAME}.sha256" && sha256sum "$XCF_ZIP" > "${XCF_ZIP}.sha256")
+          ls -lh release-assets/ios
+
+      - name: Upload iOS release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-ios
+          path: release-assets/ios/*
+
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ build-android, build-ios ]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Android assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-android
+          path: dist
+
+      - name: Download iOS assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-ios
+          path: dist
+
+      - name: Inspect packaged assets
+        run: ls -lh dist
+
+      - name: Publish Release Assets
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            ${{ steps.package.outputs.apk }}
-            ${{ steps.package.outputs.sha }}
+          files: dist/*
           generate_release_notes: true
           body: |
-            Slim `arm64-v8a` APK for Android 13–17 (`minSdk 33`, `targetSdk 37`).
-            The optional Gemma 4 E2B multimodal pack (~2.31 GiB) downloads directly from Hugging Face inside the app with resumable SHA-256 verification.
-            > Note: Files ending in `-unsigned.apk` require signing (`CALSOLVE_KEYSTORE_*` repository secrets) before Android will install them.
+            ## CalSolve `${{ github.ref_name }}` — Public Release
+
+            ### Assets
+            - **Android (`CalSolve-${{ github.ref_name }}-arm64-v8a.apk`)** — Signed slim `arm64-v8a` APK for Android 13–17 (`minSdk 33`, `targetSdk 37`), R8-shrunk and **16 KB page-size aligned**. Verify with the paired `.sha256` file.
+            - **iOS (`CalSolve-${{ github.ref_name }}-ios-unsigned.ipa`)** — Unsigned `arm64` iOS 17+ app bundle (`Payload/CalSolve.app`). Because iOS requires Apple code signing, install using personal signing (**AltStore**, **Sideloadly**, or **Xcode**) — an Apple Developer Program membership (\$99/yr) is required for TestFlight/App Store distribution.
+            - **Shared Core (`CalSolveCore-${{ github.ref_name }}.xcframework.zip`)** — Kotlin Multiplatform framework (`iosArm64` + `iosSimulatorArm64`) containing the exact rational math engine, parser, SI units, currency converter, and `ProblemIR` contracts.
+
+            ### Optional Offline AI Pack (Gemma 4 E2B)
+            To keep app binaries slim (under GitHub's 2 GiB asset limit), the multimodal **Gemma 4 E2B** `.litertlm` pack (~2.31 GiB, `apache-2.0`) downloads **once inside the app** directly from Hugging Face with resumable HTTP range downloads and SHA-256 verification.
+
+            ### Privacy Notes
+            - **Voice audio** stays strictly in RAM and is zeroed after stop/cancel/backgrounding.
+            - **Scanned photos & ink snapshots** stay strictly in app-private storage (never Gallery / Photos / iCloud backup).
+            - **Final math** is always computed deterministically — never by an LLM.
