@@ -8,14 +8,15 @@ plugins {
 
 android {
     namespace = "com.cal.solve"
-    compileSdk = 36
+    compileSdk = 37
+    buildToolsVersion = "37.0.0"
 
     defaultConfig {
         applicationId = "com.cal.solve"
         minSdk = 33
-        targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0-m2"
+        targetSdk = 37
+        versionCode = 5
+        versionName = "1.0.0-m5"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -25,10 +26,33 @@ android {
         }
     }
 
+    val keystorePath = System.getenv("CALSOLVE_KEYSTORE_PATH")
+    val keystorePassword = System.getenv("CALSOLVE_KEYSTORE_PASSWORD")
+    val keyAliasValue = System.getenv("CALSOLVE_KEY_ALIAS")
+    val keyPasswordValue = System.getenv("CALSOLVE_KEY_PASSWORD")
+    val hasReleaseSigning = !keystorePath.isNullOrBlank() &&
+        !keystorePassword.isNullOrBlank() &&
+        !keyAliasValue.isNullOrBlank() &&
+        !keyPasswordValue.isNullOrBlank()
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(keystorePath!!)
+                storePassword = keystorePassword
+                keyAlias = keyAliasValue
+                keyPassword = keyPasswordValue
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

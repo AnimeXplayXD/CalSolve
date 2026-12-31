@@ -9,5 +9,5 @@ plugins {
 
 subprojects {
     group = "com.cal.solve"
-    version = "0.2.0-m2"
+    version = "1.0.0-m5"
 }
