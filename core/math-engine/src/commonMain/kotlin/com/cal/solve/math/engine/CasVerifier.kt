@@ -2,11 +2,15 @@ package com.cal.solve.math.engine
 
 import com.cal.solve.contracts.AngleMode
 import com.cal.solve.math.model.Expr
+import com.cal.solve.math.model.Rational
 import com.cal.solve.math.model.VerificationResult
 import com.cal.solve.math.model.VerificationStatus
 import com.cal.solve.math.model.evaluateNumeric
 import com.cal.solve.math.model.numericIntegrateSimpson
 import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.log10
+import kotlin.math.pow
 
 /**
  * Pluggable verifier interface so CalSolve stays bloat-free with pure Kotlin by default,
@@ -76,7 +80,7 @@ object NumericCasVerifier : CasVerifier {
             VerificationResult(
                 status = VerificationStatus.APPROXIMATE_CHECK_PASSED,
                 method = "multi-point-numeric",
-                detail = "Matched at $compared sample points (max rel error %.2e).".format(maxRelErr),
+                detail = "Matched at $compared sample points (max rel error ${formatSci(maxRelErr)}).",
             )
         } else {
             VerificationResult(
@@ -118,7 +122,7 @@ object NumericCasVerifier : CasVerifier {
             VerificationResult(
                 status = VerificationStatus.VERIFIED,
                 method = "central-difference",
-                detail = "Verified at $compared points against finite difference (max rel error %.2e).".format(maxRelErr),
+                detail = "Verified at $compared points against finite difference (max rel error ${formatSci(maxRelErr)}).",
             )
         } else {
             VerificationResult(
@@ -161,7 +165,7 @@ object NumericCasVerifier : CasVerifier {
             VerificationResult(
                 status = VerificationStatus.VERIFIED,
                 method = "derivative-check",
-                detail = "Confirmed d/d$variable[F($variable)] = f($variable) at $compared points (max rel error %.2e).".format(maxRelErr),
+                detail = "Confirmed d/d$variable[F($variable)] = f($variable) at $compared points (max rel error ${formatSci(maxRelErr)}).",
             )
         } else {
             VerificationResult(
@@ -200,7 +204,7 @@ object NumericCasVerifier : CasVerifier {
             VerificationResult(
                 status = VerificationStatus.VERIFIED,
                 method = "simpson-check",
-                detail = "Matches composite Simpson quadrature (~%.6f, rel err %.2e).".format(approx, relErr),
+                detail = "Matches composite Simpson quadrature (~${Rational.formatDoubleFixed(approx, 6)}, rel err ${formatSci(relErr)}).",
             )
         } else {
             VerificationResult(
@@ -209,5 +213,16 @@ object NumericCasVerifier : CasVerifier {
                 detail = "Symbolic ($symbolicValue) vs Simpson quadrature ($approx).",
             )
         }
+    }
+
+    private fun formatSci(value: Double): String {
+        if (value == 0.0 || !value.isFinite()) return value.toString()
+        val sign = if (value < 0.0) "-" else ""
+        val absVal = abs(value)
+        val exp = floor(log10(absVal)).toInt()
+        val mantissa = absVal / 10.0.pow(exp)
+        val expSign = if (exp >= 0) "+" else "-"
+        val expAbs = abs(exp).toString().padStart(2, '0')
+        return "$sign${Rational.formatDoubleFixed(mantissa, 2)}e$expSign$expAbs"
     }
 }

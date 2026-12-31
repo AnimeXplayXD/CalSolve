@@ -10,7 +10,6 @@ import platform.Foundation.NSUTF8StringEncoding
 import platform.Foundation.create
 import platform.Foundation.dataTaskWithRequest
 import platform.Foundation.setHTTPMethod
-import platform.Foundation.setTimeoutInterval
 import platform.Foundation.setValue
 import platform.darwin.DISPATCH_TIME_NOW
 import platform.darwin.dispatch_semaphore_create

@@ -1,0 +1,47 @@
+name: iOS App Build Check
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'iosApp/**'
+      - 'core/**'
+      - '.github/workflows/ios-app-build.yml'
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build CalSolveCore.xcframework
+        run: ./gradlew :core:shared:assembleCalSolveCoreReleaseXCFramework --no-daemon --console=plain
+
+      - name: Install XcodeGen & stage XCFramework
+        run: |
+          brew install xcodegen
+          mkdir -p iosApp/Frameworks
+          cp -R core/shared/build/XCFrameworks/release/CalSolveCore.xcframework iosApp/Frameworks/
+          cd iosApp && xcodegen generate
+
+      - name: Build CalSolve for iOS Simulator (unsigned)
+        run: |
+          xcodebuild \
+            -project iosApp/CalSolve.xcodeproj \
+            -scheme CalSolve \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build
