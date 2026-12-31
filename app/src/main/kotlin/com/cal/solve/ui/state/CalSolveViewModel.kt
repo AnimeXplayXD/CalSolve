@@ -38,7 +38,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import java.math.BigDecimal
 import java.util.UUID
 
 /**
@@ -341,12 +340,13 @@ class CalSolveViewModel(application: Application) : AndroidViewModel(application
 
     private fun recomputeConversion() {
         val st = _uiState.value
-        val value = st.converterInput.trim().toBigDecimalOrNull() ?: return
+        val raw = st.converterInput.trim()
+        if (raw.isEmpty() || raw.toBigDecimalOrNull() == null) return
         val result = runCatching {
             if (st.converterCategory == UnitCategory.CURRENCY) {
-                currencyRepo.convert(value, st.converterFrom, st.converterTo)
+                currencyRepo.convert(raw, st.converterFrom, st.converterTo)
             } else {
-                UnitConverter.convert(value, st.converterFrom, st.converterTo)
+                UnitConverter.convert(raw, st.converterFrom, st.converterTo)
             }
         }.getOrNull()
         _uiState.update { it.copy(converterOutput = result) }

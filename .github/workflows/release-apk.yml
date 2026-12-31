@@ -49,7 +49,14 @@ jobs:
           CALSOLVE_KEYSTORE_PASSWORD: ${{ secrets.CALSOLVE_KEYSTORE_PASSWORD }}
           CALSOLVE_KEY_ALIAS: ${{ secrets.CALSOLVE_KEY_ALIAS }}
           CALSOLVE_KEY_PASSWORD: ${{ secrets.CALSOLVE_KEY_PASSWORD }}
-        run: ./gradlew test :app:assembleRelease --no-daemon --console=plain
+        run: |
+          ./gradlew \
+            :core:contracts:jvmTest \
+            :core:math-engine:jvmTest \
+            :core:units-currency:jvmTest \
+            :app:testReleaseUnitTest \
+            :app:assembleRelease \
+            --no-daemon --console=plain
 
       - name: Verify 16 KB alignment & package checksums
         id: package
@@ -57,7 +64,11 @@ jobs:
           chmod +x scripts/check_16kb_alignment.sh
           TAG="${GITHUB_REF_NAME:-manual}"
           SRC=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
-          OUT="CalSolve-${TAG}-arm64-v8a.apk"
+          if [[ "${{ steps.keystore.outputs.signed }}" == "true" ]]; then
+            OUT="CalSolve-${TAG}-arm64-v8a.apk"
+          else
+            OUT="CalSolve-${TAG}-arm64-v8a-unsigned.apk"
+          fi
           cp "$SRC" "$OUT"
           ./scripts/check_16kb_alignment.sh "$OUT"
           "${ANDROID_HOME}/build-tools/37.0.0/zipalign" -c -P 16 4 "$OUT"
@@ -77,3 +88,4 @@ jobs:
           body: |
             Slim `arm64-v8a` APK for Android 13–17 (`minSdk 33`, `targetSdk 37`).
             The optional Gemma 4 E2B multimodal pack (~2.31 GiB) downloads directly from Hugging Face inside the app with resumable SHA-256 verification.
+            > Note: Files ending in `-unsigned.apk` require signing (`CALSOLVE_KEYSTORE_*` repository secrets) before Android will install them.

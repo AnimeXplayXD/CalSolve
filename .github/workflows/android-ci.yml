@@ -28,8 +28,17 @@ jobs:
             "platforms;android-37.0" \
             "build-tools;37.0.0"
 
-      - name: Run unit tests and assemble APKs
-        run: ./gradlew test :app:assembleDebug :app:assembleRelease --no-daemon --console=plain
+      - name: Run KMP & app unit tests and assemble APKs
+        run: |
+          ./gradlew \
+            :core:contracts:jvmTest \
+            :core:math-engine:jvmTest \
+            :core:units-currency:jvmTest \
+            :app:testDebugUnitTest \
+            :app:testReleaseUnitTest \
+            :app:assembleDebug \
+            :app:assembleRelease \
+            --no-daemon --console=plain
 
       - name: Verify 16 KB page alignment
         run: |

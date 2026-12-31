@@ -1,14 +1,22 @@
 plugins {
-    alias(libs.plugins.kotlin.jvm)
+    alias(libs.plugins.kotlin.multiplatform)
     alias(libs.plugins.kotlin.serialization)
 }
 
 kotlin {
     jvmToolchain(21)
-}
+    jvm()
+    iosArm64()
+    iosSimulatorArm64()
 
-dependencies {
-    api(project(":core:contracts"))
-    implementation(libs.kotlinx.serialization.json)
-    testImplementation(libs.junit)
+    sourceSets {
+        commonMain.dependencies {
+            api(project(":core:contracts"))
+            api(libs.ionspin.bignum)
+            implementation(libs.kotlinx.serialization.json)
+        }
+        commonTest.dependencies {
+            implementation(kotlin("test"))
+        }
+    }
 }
