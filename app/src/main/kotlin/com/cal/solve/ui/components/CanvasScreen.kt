@@ -3,6 +3,8 @@ package com.cal.solve.ui.components
 import android.graphics.Bitmap
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Matrix as AndroidMatrix
+import android.graphics.Paint as AndroidPaint
+import android.graphics.Path as AndroidPath
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -13,6 +15,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -73,6 +77,7 @@ import androidx.ink.geometry.ImmutableSegment
 import androidx.ink.geometry.ImmutableVec
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import androidx.ink.strokes.Stroke
+import androidx.ink.strokes.StrokeInput
 import com.cal.solve.ui.state.CanvasPaper
 import com.cal.solve.ui.state.InkTool
 import com.cal.solve.ui.theme.LocalCalSolvePalette
@@ -96,6 +101,7 @@ fun CanvasScreen(
     onSelectTool: (InkTool) -> Unit,
     onSelectColor: (Color) -> Unit,
     onSelectSize: (Float) -> Unit,
+    onDismissBrushPicker: () -> Unit,
     onRegisterExportBitmap: ((() -> Bitmap?) -> Unit),
     onSolveInk: (Bitmap?) -> Unit,
     modifier: Modifier = Modifier,
@@ -119,59 +125,93 @@ fun CanvasScreen(
     }
 
     val renderCurrentBitmap: () -> Bitmap? = {
-        if (surfaceSize.width <= 0 || surfaceSize.height <= 0 || strokes.isEmpty()) {
+        if (strokes.isEmpty()) {
             null
         } else {
-            // Compute tight bounding box around drawn strokes so vision/OCR sees crisp, large glyphs.
+            // Render directly from raw stroke inputs onto a software Bitmap canvas.
+            // Reconstructing Jetpack Ink Stroke meshes onto software Bitmaps can drop strokes or draw dotted gaps.
             var minX = Float.POSITIVE_INFINITY
             var minY = Float.POSITIVE_INFINITY
             var maxX = Float.NEGATIVE_INFINITY
             var maxY = Float.NEGATIVE_INFINITY
+            var maxBrush = 8f
+            val reusable = StrokeInput()
             strokes.forEach { stroke ->
-                stroke.shape.computeBoundingBox()?.let { b ->
-                    if (b.xMin < minX) minX = b.xMin
-                    if (b.yMin < minY) minY = b.yMin
-                    if (b.xMax > maxX) maxX = b.xMax
-                    if (b.yMax > maxY) maxY = b.yMax
+                val batch = stroke.inputs
+                if (stroke.brush.size > maxBrush) maxBrush = stroke.brush.size
+                for (i in 0 until batch.size) {
+                    batch.populate(i, reusable)
+                    val x = reusable.x
+                    val y = reusable.y
+                    if (x.isFinite() && y.isFinite()) {
+                        if (x < minX) minX = x
+                        if (y < minY) minY = y
+                        if (x > maxX) maxX = x
+                        if (y > maxY) maxY = y
+                    }
                 }
             }
-            if (!minX.isFinite()) {
-                minX = 0f; minY = 0f
-                maxX = surfaceSize.width.toFloat(); maxY = surfaceSize.height.toFloat()
-            }
-            val pad = 48f
-            val cropLeft = (minX - pad).coerceAtLeast(0f)
-            val cropTop = (minY - pad).coerceAtLeast(0f)
-            val cropRight = (maxX + pad).coerceAtMost(surfaceSize.width.toFloat())
-            val cropBottom = (maxY + pad).coerceAtMost(surfaceSize.height.toFloat())
-            val cropW = (cropRight - cropLeft).coerceAtLeast(64f)
-            val cropH = (cropBottom - cropTop).coerceAtLeast(64f)
-            val maxSide = 768f
-            val scale = minOf(1.5f, maxSide / maxOf(cropW, cropH))
-            val outW = (cropW * scale).toInt().coerceAtLeast(64)
-            val outH = (cropH * scale).toInt().coerceAtLeast(64)
+            if (!minX.isFinite() || !minY.isFinite() || !maxX.isFinite() || !maxY.isFinite()) {
+                null
+            } else {
+                val pad = maxOf(40f, maxBrush * 2.5f)
+                val cropW = (maxX - minX + pad * 2f).coerceAtLeast(1f)
+                val cropH = (maxY - minY + pad * 2f).coerceAtLeast(1f)
+                val maxSide = 768f
+                val scale = minOf(2.0f, maxSide / maxOf(cropW, cropH))
+                val outW = (cropW * scale).toInt().coerceAtLeast(128)
+                val outH = (cropH * scale).toInt().coerceAtLeast(128)
+                val offsetX = (outW - (maxX - minX) * scale) / 2f
+                val offsetY = (outH - (maxY - minY) * scale) / 2f
 
-            val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-            val canvas = AndroidCanvas(bmp)
-            // High-contrast dark ink on white paper dramatically improves vision handwriting accuracy.
-            canvas.drawColor(android.graphics.Color.WHITE)
-            val transform = AndroidMatrix().apply {
-                postTranslate(-cropLeft, -cropTop)
-                postScale(scale, scale)
-            }
-            strokes.forEach { stroke ->
-                val darkBrush = Brush.createWithColorIntArgb(
-                    family = stroke.brush.family,
-                    colorIntArgb = android.graphics.Color.rgb(18, 18, 22),
-                    size = maxOf(stroke.brush.size, 8f),
-                    epsilon = stroke.brush.epsilon,
-                )
-                val darkStroke = Stroke(brush = darkBrush, inputs = stroke.inputs)
-                canvas.withSave {
-                    strokeRenderer.draw(canvas, darkStroke, transform)
+                val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+                val canvas = AndroidCanvas(bmp)
+                canvas.drawColor(android.graphics.Color.WHITE)
+
+                val strokePaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                    color = android.graphics.Color.rgb(17, 17, 20)
+                    style = AndroidPaint.Style.STROKE
+                    strokeCap = AndroidPaint.Cap.ROUND
+                    strokeJoin = AndroidPaint.Join.ROUND
                 }
+                val dotPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                    color = android.graphics.Color.rgb(17, 17, 20)
+                    style = AndroidPaint.Style.FILL
+                }
+
+                strokes.forEach { stroke ->
+                    val batch = stroke.inputs
+                    if (batch.isEmpty()) return@forEach
+                    val widthPx = (stroke.brush.size * scale).coerceIn(10f, 22f)
+                    strokePaint.strokeWidth = widthPx
+
+                    batch.populate(0, reusable)
+                    val firstX = (reusable.x - minX) * scale + offsetX
+                    val firstY = (reusable.y - minY) * scale + offsetY
+                    if (batch.size == 1) {
+                        canvas.drawCircle(firstX, firstY, widthPx / 2f, dotPaint)
+                    } else {
+                        val path = AndroidPath()
+                        path.moveTo(firstX, firstY)
+                        var prevX = firstX
+                        var prevY = firstY
+                        for (i in 1 until batch.size) {
+                            batch.populate(i, reusable)
+                            val cx = (reusable.x - minX) * scale + offsetX
+                            val cy = (reusable.y - minY) * scale + offsetY
+                            if (!cx.isFinite() || !cy.isFinite()) continue
+                            val midX = (prevX + cx) * 0.5f
+                            val midY = (prevY + cy) * 0.5f
+                            path.quadTo(prevX, prevY, midX, midY)
+                            prevX = cx
+                            prevY = cy
+                        }
+                        path.lineTo(prevX, prevY)
+                        canvas.drawPath(path, strokePaint)
+                    }
+                }
+                bmp
             }
-            bmp
         }
     }
 
@@ -256,6 +296,17 @@ fun CanvasScreen(
                                 strokeIntersectsSegment(stroke, segment, radius)
                             }
                         }
+                    },
+            )
+        }
+
+        // Tap anywhere outside the Pen & Stylus panel to close it without drawing a stray mark
+        if (brushPickerVisible) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures { onDismissBrushPicker() }
                     },
             )
         }
@@ -396,6 +447,10 @@ private fun BrushVariationPanel(
             .clip(RoundedCornerShape(22.dp))
             .background(palette.elevatedSheet.copy(alpha = 0.96f))
             .border(0.8.dp, palette.specularTop, RoundedCornerShape(22.dp))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {}
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {

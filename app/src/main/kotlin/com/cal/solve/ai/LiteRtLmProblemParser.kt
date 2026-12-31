@@ -56,10 +56,13 @@ class LiteRtLmProblemParser(
         source: InputSource,
         mimeType: String,
     ): ProblemIR = withContext(Dispatchers.IO) {
+        // LiteRT-LM's native image decoder rejects WebP ("unknown image type") — always pass PNG bytes
+        // capped under Gemma 4's 2,520 image-patch limit.
+        val pngBytes = com.cal.solve.media.PrivateImageStore.encodeForAiPng(imageBytes)
         val raw = runSingleTurn(
             contents = Contents.of(
                 listOf(
-                    Content.ImageBytes(imageBytes),
+                    Content.ImageBytes(pngBytes),
                     Content.Text("Read this math problem or handwritten equation and output only the ProblemIR JSON."),
                 ),
             ),
@@ -130,14 +133,7 @@ class LiteRtLmProblemParser(
         val cachePath = cacheDir.absolutePath
 
         val attempts: List<Pair<String, EngineConfig>> = listOf(
-            "CPU+GPU-Vision" to EngineConfig(
-                modelPath = modelFile.absolutePath,
-                backend = Backend.CPU(),
-                visionBackend = Backend.GPU(),
-                audioBackend = Backend.CPU(),
-                cacheDir = cachePath,
-                maxNumTokens = 2048,
-            ),
+            // Use CPU for text, vision, and audio first: GPU vision hits fixed-address crashes on some MediaTek SoCs.
             "CPU+Cache" to EngineConfig(
                 modelPath = modelFile.absolutePath,
                 backend = Backend.CPU(),

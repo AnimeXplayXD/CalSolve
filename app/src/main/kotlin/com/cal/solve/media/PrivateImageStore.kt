@@ -79,6 +79,35 @@ object PrivateImageStore {
         return out.toByteArray()
     }
 
+    /**
+     * LiteRT-LM's native image decoder rejects WebP and only accepts PNG/JPEG; Gemma 4 also has a
+     * 2,520-patch ceiling. Convert any saved/captured image bytes into an upright PNG capped at
+     * [maxLongEdgePx] on the longest side (flattened onto white if transparent).
+     */
+    fun encodeForAiPng(rawBytes: ByteArray, maxLongEdgePx: Int = 832): ByteArray {
+        val decoded = decodeUprightBitmapFromBytes(rawBytes) ?: return rawBytes
+        val w = decoded.width
+        val h = decoded.height
+        val longEdge = maxOf(w, h)
+        val scale = if (longEdge > maxLongEdgePx) maxLongEdgePx.toFloat() / longEdge else 1f
+        val targetW = (w * scale).toInt().coerceAtLeast(1)
+        val targetH = (h * scale).toInt().coerceAtLeast(1)
+
+        val flattened = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(flattened)
+        canvas.drawColor(android.graphics.Color.WHITE)
+        val srcRect = android.graphics.Rect(0, 0, w, h)
+        val dstRect = android.graphics.Rect(0, 0, targetW, targetH)
+        val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(decoded, srcRect, dstRect, paint)
+        if (flattened !== decoded) decoded.recycle()
+
+        val out = ByteArrayOutputStream()
+        flattened.compress(Bitmap.CompressFormat.PNG, 100, out)
+        flattened.recycle()
+        return out.toByteArray()
+    }
+
     fun savePrivateImageBytes(
         context: Context,
         notebookId: String,

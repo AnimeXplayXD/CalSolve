@@ -24,6 +24,10 @@ struct MainWorkspaceView: View {
                     .ignoresSafeArea()
 
                     if vm.brushPickerVisible {
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .ignoresSafeArea()
+                            .onTapGesture { vm.brushPickerVisible = false }
                         VStack {
                             Spacer()
                             brushToolbar

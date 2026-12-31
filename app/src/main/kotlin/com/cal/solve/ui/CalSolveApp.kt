@@ -119,6 +119,7 @@ fun CalSolveApp(
                             onSelectTool = vm::selectInkTool,
                             onSelectColor = vm::selectInkColor,
                             onSelectSize = vm::selectStrokeSize,
+                            onDismissBrushPicker = { brushPickerVisible = false },
                             onRegisterExportBitmap = { canvasExportProvider = it },
                             onSolveInk = { bmp ->
                                 brushPickerVisible = false
