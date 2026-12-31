@@ -5,9 +5,13 @@ import android.graphics.Bitmap
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.cal.solve.ai.LiteRtLmProblemParser
+import com.cal.solve.ai.ModelPackDownloader
+import com.cal.solve.ai.RamOnlyVoiceRecorder
 import com.cal.solve.contracts.AngleMode
 import com.cal.solve.contracts.CalculatorMode
 import com.cal.solve.contracts.InputSource
+import com.cal.solve.contracts.ModelDownloadState
 import com.cal.solve.contracts.NotebookEntry
 import com.cal.solve.contracts.ProblemIR
 import com.cal.solve.contracts.TogglePreferences
@@ -23,6 +27,7 @@ import com.cal.solve.units.ConversionResult
 import com.cal.solve.units.CurrencyRepository
 import com.cal.solve.units.UnitCategory
 import com.cal.solve.units.UnitConverter
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -90,6 +95,11 @@ data class CalSolveUiState(
     val scannerStartWithPicker: Boolean = false,
     val pendingCapture: PendingProblemCapture? = null,
     val confirmationError: String? = null,
+    // Milestone 4: Offline Gemma 4 E2B pack + LiteRT-LM parser + RAM-only mic
+    val aiPackSheetOpen: Boolean = false,
+    val voiceSheetOpen: Boolean = false,
+    val isAiParsing: Boolean = false,
+    val voiceError: String? = null,
 )
 
 class CalSolveViewModel(application: Application) : AndroidViewModel(application) {
@@ -100,12 +110,21 @@ class CalSolveViewModel(application: Application) : AndroidViewModel(application
     private val notebookRepo = RoomNotebookRepository(application, db.dao())
     private val prefsStore = PreferencesStore(application)
     private val currencyRepo = CurrencyRepository(cache = RoomCurrencyRateCache(db.dao(), json))
+    private val modelDownloader = ModelPackDownloader(application, viewModelScope)
+    private val aiParser = LiteRtLmProblemParser(modelDownloader, viewModelScope)
+    private val voiceRecorder = RamOnlyVoiceRecorder(viewModelScope)
 
     val preferences: StateFlow<TogglePreferences> = prefsStore.preferences
         .stateIn(viewModelScope, SharingStarted.Eagerly, TogglePreferences())
 
     val historyEntries: StateFlow<List<NotebookEntry>> = notebookRepo.observeAllEntries()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val modelState: StateFlow<ModelDownloadState> = modelDownloader.state
+    val engineLoaded: StateFlow<Boolean> = aiParser.engineLoaded
+    val voiceRecording: StateFlow<Boolean> = voiceRecorder.isRecording
+    val voiceAmplitude: StateFlow<Float> = voiceRecorder.amplitude
+    val voiceElapsedSeconds: StateFlow<Int> = voiceRecorder.elapsedSeconds
 
     private val _uiState = MutableStateFlow(CalSolveUiState())
     val uiState: StateFlow<CalSolveUiState> = _uiState.asStateFlow()
@@ -384,6 +403,9 @@ class CalSolveViewModel(application: Application) : AndroidViewModel(application
                 confirmationError = null,
             )
         }
+        if (modelState.value is ModelDownloadState.Ready) {
+            autoReadPendingCaptureWithAi()
+        }
     }
 
     fun onCanvasSolveRequested(bitmap: Bitmap?) {
@@ -398,10 +420,13 @@ class CalSolveViewModel(application: Application) : AndroidViewModel(application
                 confirmationError = null,
             )
         }
+        if (webp != null && modelState.value is ModelDownloadState.Ready) {
+            autoReadPendingCaptureWithAi()
+        }
     }
 
     fun dismissPendingCapture() {
-        _uiState.update { it.copy(pendingCapture = null, confirmationError = null) }
+        _uiState.update { it.copy(pendingCapture = null, confirmationError = null, isAiParsing = false) }
     }
 
     fun confirmAndSolvePending(ir: ProblemIR, webpBytes: ByteArray?) {
@@ -426,6 +451,168 @@ class CalSolveViewModel(application: Application) : AndroidViewModel(application
                 it.copy(confirmationError = err.message ?: "Unable to solve expression.")
             }
         }
+    }
+
+    // ---- Milestone 4: Offline Gemma 4 E2B pack, LiteRT-LM parsing & RAM-only mic ----
+
+    fun setAiPackSheetOpen(open: Boolean) {
+        if (open) modelDownloader.refreshInstalledState()
+        _uiState.update { it.copy(aiPackSheetOpen = open) }
+    }
+
+    fun partialModelBytes(): Long = modelDownloader.partialBytesOnDisk()
+
+    fun startModelDownload() {
+        modelDownloader.startDownload()
+    }
+
+    fun pauseModelDownload() {
+        modelDownloader.pauseDownload()
+    }
+
+    fun unloadAiMemory() {
+        viewModelScope.launch { aiParser.unloadIfIdle() }
+    }
+
+    fun deleteModelPack() {
+        viewModelScope.launch {
+            aiParser.unloadIfIdle()
+            modelDownloader.deletePack()
+        }
+    }
+
+    fun autoReadPendingCaptureWithAi() {
+        val current = _uiState.value.pendingCapture ?: return
+        val bytes = current.webpBytes ?: return
+        if (_uiState.value.isAiParsing) return
+        if (modelState.value !is ModelDownloadState.Ready) {
+            _uiState.update { it.copy(aiPackSheetOpen = true) }
+            return
+        }
+
+        _uiState.update { it.copy(isAiParsing = true, confirmationError = null) }
+        viewModelScope.launch {
+            runCatching {
+                aiParser.parseImageToProblemIr(bytes, current.source, mimeType = "image/webp")
+            }.onSuccess { ir ->
+                _uiState.update { state ->
+                    val latest = state.pendingCapture
+                    if (latest != null && latest.webpBytes === bytes) {
+                        state.copy(
+                            isAiParsing = false,
+                            pendingCapture = latest.copy(
+                                suggestedExpression = ir.normalizedExpression,
+                                suggestedKind = ir.problemType,
+                                rawTranscriptOrText = ir.rawTranscriptOrText,
+                                targetVariable = ir.targetVariable,
+                                givenQuantities = ir.givenQuantities,
+                                assumptions = ir.assumptions,
+                                confidence = ir.confidence,
+                            ),
+                            confirmationError = null,
+                        )
+                    } else {
+                        state.copy(isAiParsing = false)
+                    }
+                }
+            }.onFailure { err ->
+                _uiState.update { state ->
+                    state.copy(
+                        isAiParsing = false,
+                        confirmationError = err.message ?: "Offline AI could not read this image. You can still enter it manually.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun openVoiceSheet() {
+        _uiState.update {
+            it.copy(
+                scannerOpen = false,
+                voiceSheetOpen = true,
+                voiceError = null,
+                isAiParsing = false,
+            )
+        }
+    }
+
+    fun startVoiceRecording() {
+        _uiState.update { it.copy(voiceError = null) }
+        val result = voiceRecorder.startRecording {
+            viewModelScope.launch(Dispatchers.Main.immediate) {
+                stopVoiceAndParse()
+            }
+        }
+        result.onFailure { err ->
+            _uiState.update { it.copy(voiceError = err.message ?: "Could not start microphone.") }
+        }
+    }
+
+    fun stopVoiceAndParse() {
+        if (_uiState.value.isAiParsing) return
+        val buffer = voiceRecorder.stopAndTakeBuffer() ?: return
+        _uiState.update { it.copy(isAiParsing = true, voiceError = null) }
+        viewModelScope.launch {
+            runCatching {
+                // Always zeroes PCM bytes inside parseAudioToProblemIr's .use {} block.
+                aiParser.parseAudioToProblemIr(buffer)
+            }.onSuccess { ir ->
+                _uiState.update {
+                    it.copy(
+                        voiceSheetOpen = false,
+                        isAiParsing = false,
+                        voiceError = null,
+                        confirmationError = null,
+                        pendingCapture = PendingProblemCapture(
+                            source = InputSource.VOICE_WORD_PROBLEM,
+                            previewBitmap = null,
+                            webpBytes = null,
+                            suggestedExpression = ir.normalizedExpression,
+                            suggestedKind = ir.problemType,
+                            rawTranscriptOrText = ir.rawTranscriptOrText,
+                            targetVariable = ir.targetVariable,
+                            givenQuantities = ir.givenQuantities,
+                            assumptions = ir.assumptions,
+                            confidence = ir.confidence,
+                        ),
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isAiParsing = false,
+                        voiceError = err.message ?: "Could not parse spoken problem. Audio was wiped.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelVoiceAndWipe() {
+        voiceRecorder.cancelAndWipe()
+        _uiState.update {
+            it.copy(
+                voiceSheetOpen = false,
+                isAiParsing = false,
+                voiceError = null,
+            )
+        }
+    }
+
+    fun onAppBackgrounded() {
+        voiceRecorder.cancelAndWipe()
+        viewModelScope.launch {
+            aiParser.unloadIfIdle()
+        }
+    }
+
+    override fun onCleared() {
+        voiceRecorder.cancelAndWipe()
+        CoroutineScope(Dispatchers.IO).launch {
+            aiParser.unloadIfIdle()
+        }
+        super.onCleared()
     }
 
     fun currentShareText(): String {

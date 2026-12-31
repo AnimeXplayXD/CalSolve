@@ -107,5 +107,8 @@ dependencies {
     implementation(libs.androidx.camera.view)
     implementation(libs.androidx.exifinterface)
 
+    // LiteRT-LM 0.16.1 (Kotlin 2.2.21 exact match) for offline Gemma 4 E2B parsing
+    implementation(libs.google.litertlm.android)
+
     testImplementation(libs.junit)
 }

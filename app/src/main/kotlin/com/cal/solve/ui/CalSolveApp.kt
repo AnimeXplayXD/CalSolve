@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.cal.solve.ui.components.AiModelPackSheet
 import com.cal.solve.ui.components.CanvasScreen
 import com.cal.solve.ui.components.ConverterSheet
 import com.cal.solve.ui.components.HistorySidebar
@@ -38,6 +39,7 @@ import com.cal.solve.ui.components.ModeSwitcherSheet
 import com.cal.solve.ui.components.ProblemConfirmationSheet
 import com.cal.solve.ui.components.ScannerScreen
 import com.cal.solve.ui.components.TopActionBar
+import com.cal.solve.ui.components.VoiceCaptureSheet
 import com.cal.solve.ui.state.CalSolveViewModel
 import com.cal.solve.ui.state.CanvasPaper
 import com.cal.solve.ui.state.KeypadMode
@@ -57,6 +59,11 @@ fun CalSolveApp(
     val state by vm.uiState.collectAsStateWithLifecycle()
     val prefs by vm.preferences.collectAsStateWithLifecycle()
     val history by vm.historyEntries.collectAsStateWithLifecycle()
+    val modelState by vm.modelState.collectAsStateWithLifecycle()
+    val engineLoaded by vm.engineLoaded.collectAsStateWithLifecycle()
+    val voiceRecording by vm.voiceRecording.collectAsStateWithLifecycle()
+    val voiceAmplitude by vm.voiceAmplitude.collectAsStateWithLifecycle()
+    val voiceElapsedSeconds by vm.voiceElapsedSeconds.collectAsStateWithLifecycle()
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     var brushPickerVisible by remember { mutableStateOf(false) }
@@ -140,6 +147,14 @@ fun CalSolveApp(
                                 brushPickerVisible = false
                                 vm.openScanner(pickOnly = true)
                             },
+                            onOpenVoiceInput = {
+                                brushPickerVisible = false
+                                vm.openVoiceSheet()
+                            },
+                            onOpenAiPack = {
+                                brushPickerVisible = false
+                                vm.setAiPackSheetOpen(true)
+                            },
                             onCycleCanvasPaper = {
                                 val next = CanvasPaper.entries[(state.canvasPaper.ordinal + 1) % CanvasPaper.entries.size]
                                 vm.selectCanvasPaper(next)
@@ -167,6 +182,8 @@ fun CalSolveApp(
                             onToggleExactFractions = vm::toggleExactFractions,
                             onOpenCameraScan = { vm.openScanner(pickOnly = false) },
                             onOpenPhotoPicker = { vm.openScanner(pickOnly = true) },
+                            onOpenVoiceInput = vm::openVoiceSheet,
+                            onOpenAiPack = { vm.setAiPackSheetOpen(true) },
                             onSwitchMode = vm::selectKeypadMode,
                         )
 
@@ -222,10 +239,47 @@ fun CalSolveApp(
         )
     }
 
+    if (state.aiPackSheetOpen) {
+        AiModelPackSheet(
+            modelState = modelState,
+            engineLoaded = engineLoaded,
+            partialBytes = vm.partialModelBytes(),
+            onStartOrResume = vm::startModelDownload,
+            onPause = vm::pauseModelDownload,
+            onUnloadMemory = vm::unloadAiMemory,
+            onDeletePack = vm::deleteModelPack,
+            onDismiss = { vm.setAiPackSheetOpen(false) },
+        )
+    }
+
+    if (state.voiceSheetOpen) {
+        VoiceCaptureSheet(
+            modelState = modelState,
+            isRecording = voiceRecording,
+            isParsing = state.isAiParsing,
+            amplitude = voiceAmplitude,
+            elapsedSeconds = voiceElapsedSeconds,
+            errorMessage = state.voiceError,
+            onStartRecording = vm::startVoiceRecording,
+            onStopAndParse = vm::stopVoiceAndParse,
+            onCancelAndWipe = vm::cancelVoiceAndWipe,
+            onOpenAiPack = {
+                vm.cancelVoiceAndWipe()
+                vm.setAiPackSheetOpen(true)
+            },
+        )
+    }
+
     state.pendingCapture?.let { pending ->
         ProblemConfirmationSheet(
             pending = pending,
+            modelState = modelState,
+            isAiParsing = state.isAiParsing,
             errorText = state.confirmationError,
+            onAutoReadWithAi = vm::autoReadPendingCaptureWithAi,
+            onOpenAiPack = {
+                vm.setAiPackSheetOpen(true)
+            },
             onConfirmSolve = vm::confirmAndSolvePending,
             onDismiss = vm::dismissPendingCapture,
         )

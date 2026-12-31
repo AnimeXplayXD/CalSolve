@@ -5,7 +5,10 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Requested strictly at runtime when opening the live equation scanner; gallery uses permissionless Photo Picker -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Requested strictly at runtime for RAM-only voice word-problem capture (zero audio stored to disk) -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <application
         android:allowBackup="false"
@@ -14,6 +17,14 @@
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.CalSolve">
+
+        <!-- Optional GPU acceleration libs for LiteRT-LM vision/text inference -->
+        <uses-native-library
+            android:name="libvndksupport.so"
+            android:required="false" />
+        <uses-native-library
+            android:name="libOpenCL.so"
+            android:required="false" />
 
         <activity
             android:name=".MainActivity"

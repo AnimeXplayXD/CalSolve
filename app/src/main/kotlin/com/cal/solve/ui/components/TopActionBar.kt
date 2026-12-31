@@ -12,10 +12,12 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CurrencyExchange
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Grid4x4
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Share
@@ -60,6 +62,8 @@ fun TopActionBar(
     onToggleExactFractions: () -> Unit,
     onOpenCameraScan: () -> Unit,
     onOpenPhotoPicker: () -> Unit,
+    onOpenVoiceInput: () -> Unit,
+    onOpenAiPack: () -> Unit,
     onCycleCanvasPaper: (() -> Unit)? = null,
     onClearCanvas: (() -> Unit)? = null,
     onSwitchMode: (KeypadMode) -> Unit,
@@ -178,6 +182,22 @@ fun TopActionBar(
                         text = { Text("Pick Problem Photo", color = palette.textPrimary) },
                         onClick = {
                             onOpenPhotoPicker()
+                            menuExpanded = false
+                        },
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.Mic, contentDescription = null, tint = palette.textPrimary) },
+                        text = { Text("Speak Problem (Mic)", color = palette.textPrimary) },
+                        onClick = {
+                            onOpenVoiceInput()
+                            menuExpanded = false
+                        },
+                    )
+                    DropdownMenuItem(
+                        leadingIcon = { Icon(Icons.Rounded.CloudDownload, contentDescription = null, tint = palette.textPrimary) },
+                        text = { Text("Offline AI Pack (Gemma 4)", color = palette.textPrimary) },
+                        onClick = {
+                            onOpenAiPack()
                             menuExpanded = false
                         },
                     )
